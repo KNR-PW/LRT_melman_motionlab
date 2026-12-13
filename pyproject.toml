@@ -7,7 +7,13 @@ authors = [
     { name = "Tymoteusz Piwonski", email = "tp@smarttech3d.com" }
 ]
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "fast-simplification>=0.2.0",
+    "mujoco>=4.1.0",
+    "numpy>=2.4.6",
+    "trimesh>=5.2.5",
+    "xacrodoc[mujoco]>=2.0.2",
+]
 
 [project.scripts]
 melman = "melman:main"
