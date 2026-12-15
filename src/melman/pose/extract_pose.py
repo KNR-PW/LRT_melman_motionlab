@@ -7,6 +7,8 @@ import numpy as np
 from melman.pose.estimators.base import IPoseEstimator
 from melman.pose.estimators.mediapipe_estimator import MediaPipeEstimator
 from melman.pose.estimators.mediapipe_params import MediaPipeParams
+from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
+from melman.visualization.skeleton_viewer import visualize_skeleton
 
 
 def iter_frames(video_path: Path):
@@ -66,6 +68,12 @@ def main() -> None:
     estimator = MediaPipeEstimator(model_path=Path("models/pose_landmarker_heavy.task"), params=params)
 
     timestamps, poses = estimate_poses(estimator, args.video_path)
+
+    for pose in poses:
+        if np.isfinite(pose).all():
+            skeleton = map_mediapipe_to_skeleton(pose)
+            visualize_skeleton(skeleton)
+            break
 
 if __name__ == "__main__":
     main()

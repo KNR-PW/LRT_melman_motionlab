@@ -693,6 +693,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fast-simplification" },
+    { name = "matplotlib" },
     { name = "mediapipe" },
     { name = "mujoco" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -705,6 +706,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fast-simplification", specifier = ">=0.2.0" },
+    { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "mediapipe", specifier = ">=1.4.0" },
     { name = "mujoco", specifier = ">=4.1.0" },
     { name = "numpy", specifier = ">=2.4.6" },

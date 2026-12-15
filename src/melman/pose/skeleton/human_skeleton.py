@@ -22,6 +22,36 @@ import numpy as np
               L_HEEL L_TOE R_HEEL R_TOE
 """""
 
+SKELETON_CONNECTIONS = (
+    # Torso
+    ("CHEST", "PELVIS"),
+
+    # Left arm
+    ("CHEST", "L_SHOULDER"),
+    ("L_SHOULDER", "L_ELBOW"),
+    ("L_ELBOW", "L_WRIST"),
+
+    # Right arm
+    ("CHEST", "R_SHOULDER"),
+    ("R_SHOULDER", "R_ELBOW"),
+    ("R_ELBOW", "R_WRIST"),
+
+    # Left leg
+    ("PELVIS", "L_HIP"),
+    ("L_HIP", "L_KNEE"),
+    ("L_KNEE", "L_ANKLE"),
+    ("L_ANKLE", "L_HEEL"),
+    ("L_ANKLE", "L_TOE"),
+    ("L_HEEL", "L_TOE"),
+
+    # Right leg
+    ("PELVIS", "R_HIP"),
+    ("R_HIP", "R_KNEE"),
+    ("R_KNEE", "R_ANKLE"),
+    ("R_ANKLE", "R_HEEL"),
+    ("R_ANKLE", "R_TOE"),
+    ("R_HEEL", "R_TOE"),
+)
 
 @dataclass(frozen=True)
 class HumanSkeleton:
