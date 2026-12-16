@@ -2,7 +2,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import animation
 
-from melman.pose.skeleton.human_skeleton import SKELETON_CONNECTIONS, HumanSkeleton
+from src.melman.pose.skeleton.skeleton import SKELETON_CONNECTIONS, HumanSkeleton
 
 
 def visualize_skeleton(skeleton: HumanSkeleton):

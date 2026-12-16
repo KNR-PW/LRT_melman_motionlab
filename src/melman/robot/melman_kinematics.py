@@ -16,8 +16,16 @@ class MelmanKinematics:
         self.data = mujoco.MjData(self.model)
 
 
-    def get_current_pos(self) -> np.ndarray:
-        return self.data.qpos[:].copy()
+    def get_current_pos_xyz(self) -> np.ndarray:
+        return self.data.xpos[:].copy()
+
+    
+    def get_body_position(self, name:str) -> np.ndarray:
+        return self.data.body(name).xpos.copy()
+
+
+    def get_body_orientation(self, name:str) -> np.ndarray:
+        return self.data.body(name).xmat.copy()
 
 
     def get_dof_limit(self, name: str) -> np.ndarray:
@@ -46,11 +54,8 @@ class MelmanKinematics:
         return self.data.joint(name).xanchor.copy()
 
 
-    def compute_jacobian(self, name: str) -> np.ndarray:
-        joint_id = self.model.joint(name).id
-        body_id = self.model.jnt_bodyid[joint_id]
-
-        position = self.data.xanchor[joint_id]
+    def compute_jacobian(self, body_name: str, position: np.ndarray) -> np.ndarray:
+        body_id = self.model.body(body_name).id
 
         jacp = np.zeros((3, self.model.nv))
 

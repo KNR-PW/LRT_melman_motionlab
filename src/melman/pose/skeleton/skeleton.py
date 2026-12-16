@@ -54,7 +54,7 @@ SKELETON_CONNECTIONS = (
 )
 
 @dataclass(frozen=True)
-class HumanSkeleton:
+class Skeleton:
     CHEST: np.ndarray
     PELVIS: np.ndarray
 

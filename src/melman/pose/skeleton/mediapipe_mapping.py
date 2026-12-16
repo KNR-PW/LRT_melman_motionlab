@@ -1,17 +1,17 @@
 import numpy as np
 
-from melman.pose.skeleton.human_skeleton import HumanSkeleton
+from src.melman.pose.skeleton.skeleton import Skeleton
 
 "pose landmarker model https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker#video_4"
 
-def map_mediapipe_to_skeleton(poses: np.ndarray) -> HumanSkeleton:
+def map_mediapipe_to_skeleton(poses: np.ndarray) -> Skeleton:
     if poses.shape != (33, 3):
         raise ValueError(f"Expected shape (33, 3), got {poses.shape}")
 
     chest = (poses[11] + poses[12]) / 2
     pelvis = (poses[23] + poses[24]) / 2
 
-    return HumanSkeleton(
+    return Skeleton(
         CHEST=chest,
         PELVIS=pelvis,
 

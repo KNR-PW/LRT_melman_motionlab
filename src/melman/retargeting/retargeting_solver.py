@@ -1,0 +1,54 @@
+from melman.retargeting.retargeting_cost import RetargetingCost
+from dataclasses import dataclass, fields
+from melman.pose.skeleton.skeleton import Skeleton
+import numpy as np
+from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
+from dataclasses import fields
+
+
+@dataclass(frozen=True)
+class RetargetingSolverParams:
+    #
+    iterations: int
+    #
+    rate: float
+
+    def __post_init__(self) -> None:
+        for f in fields(self):
+            value = getattr(self, f.name)
+
+            if not (np.isfinite(value) or value <= 0):
+                raise ValueError("")
+
+
+class RetargetingSolver:
+
+    def __init__(self, params: RetargetingSolverParams, retargeting_cost: RetargetingCost):
+        self.params = params
+        self.cost = retargeting_cost
+
+
+    def set_params(self, params: RetargetingSolverParams):
+        self.params = params
+
+
+    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton) -> np.ndarray:
+        kin = self.cost.kin
+        q_min = np.full(kin.model.nq, -np.inf)
+        q_max = np.full(kin.model.nq, np.inf)
+
+        for joint_id in range(kin.model.njnt):
+            joint = kin.model.joint(joint_id)
+            q_index = joint.qposadr.item()
+            q_min[q_index], q_max[q_index] = kin.get_dof_limit(joint.name)
+
+        q = np.clip(q_initial, q_min, q_max)
+
+        for _ in range(self.params.iterations):
+            robot_skeleton = map_robotq_to_skeleton(q, kin)
+            grad = self.cost.direction_gradient(1.0, robot_skeleton, human_skeleton)
+            q = np.clip(q - self.params.rate * grad, q_min, q_max)
+
+        kin.forward_kinematics(q)
+        return q
+            
