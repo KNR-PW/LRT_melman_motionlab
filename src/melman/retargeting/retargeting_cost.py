@@ -14,7 +14,7 @@ class RetargetingCost:
         return self.direction_cost(1.0, robot_skeleton, human_skeleton)
 
 
-    def direction_cost(weight: float, robot_skeleton: Skeleton, human_skeleton: Skeleton) -> float:
+    def direction_cost(self, weight: float, robot_skeleton: Skeleton, human_skeleton: Skeleton) -> float:
         
         cost = 0
         for start, end in SKELETON_CONNECTIONS:
@@ -32,7 +32,7 @@ class RetargetingCost:
     
 
     def gradient(self, robot_skeleton: Skeleton, human_skeleton: Skeleton) -> np.ndarray:
-        return self.direction_cost(1.0, robot_skeleton, human_skeleton)
+        return self.direction_gradient(1.0, robot_skeleton, human_skeleton)
 
 
     def direction_gradient(self, weight: float, robot_skeleton: Skeleton, human_skeleton: Skeleton) -> np.ndarray:

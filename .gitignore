@@ -10,4 +10,5 @@ wheels/
 .venv
 
 assets/melman/
+data/trajectories/
 .vscode/

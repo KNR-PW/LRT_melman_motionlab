@@ -3,22 +3,21 @@ from dataclasses import dataclass, fields
 from melman.pose.skeleton.skeleton import Skeleton
 import numpy as np
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
-from dataclasses import fields
 
 
 @dataclass(frozen=True)
 class RetargetingSolverParams:
-    #
+    # Number of gradient descent steps per target frame.
     iterations: int
-    #
+    # Step size applied to the gradient before enforcing joint limits.
     rate: float
 
     def __post_init__(self) -> None:
-        for f in fields(self):
-            value = getattr(self, f.name)
+        if (isinstance(self.iterations, (bool, np.bool_)) or not isinstance(self.iterations, (int, np.integer)) or self.iterations <= 0):
+            raise ValueError(f"iterations must be a positive integer, got {self.iterations!r}")
 
-            if not (np.isfinite(value) or value <= 0):
-                raise ValueError("")
+        if not np.isfinite(self.rate) or self.rate <= 0:
+            raise ValueError(f"rate must be finite and greater than zero, got {self.rate!r}")
 
 
 class RetargetingSolver:

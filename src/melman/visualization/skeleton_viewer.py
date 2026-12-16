@@ -2,10 +2,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import animation
 
-from src.melman.pose.skeleton.skeleton import SKELETON_CONNECTIONS, HumanSkeleton
+from melman.pose.skeleton.skeleton import SKELETON_CONNECTIONS, Skeleton
 
 
-def visualize_skeleton(skeleton: HumanSkeleton):
+def visualize_skeleton(skeleton: Skeleton):
     fig = plt.figure()
     ax = fig.add_subplot(projection="3d")
 
@@ -22,7 +22,7 @@ def visualize_skeleton(skeleton: HumanSkeleton):
     plt.show()
 
 
-def animate_skeleton(skeletons: list[HumanSkeleton], timestamps: np.ndarray):
+def animate_skeleton(skeletons: list[Skeleton], timestamps: np.ndarray):
     """Play one skeleton per frame, with timestamps in milliseconds."""
     if not skeletons or len(skeletons) != len(timestamps):
         raise ValueError("Expected one timestamp per skeleton and at least one frame.")

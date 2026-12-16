@@ -1,6 +1,6 @@
 import numpy as np
 
-from src.melman.pose.skeleton.skeleton import Skeleton
+from melman.pose.skeleton.skeleton import Skeleton
 
 "pose landmarker model https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker#video_4"
 
