@@ -55,6 +55,6 @@ def animate_skeleton(skeletons: list[HumanSkeleton], timestamps: np.ndarray):
         return lines
 
     interval_ms = np.mean(np.diff(timestamps))
-    ani = animation.FuncAnimation(fig, update, frames=len(skeletons), interval=interval_ms, blit=False )
+    ani = animation.FuncAnimation(fig, update, frames=len(skeletons), interval=interval_ms, blit=False)
 
     plt.show()

@@ -1,0 +1,59 @@
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+
+class MelmanKinematics:
+
+    def __init__(self, mj_model_path: Path):
+        self.mj_model_path = mj_model_path
+
+        if mj_model_path.suffix.lower() != ".xml":
+            raise ValueError("Model file must have an .xml extension")
+        
+        self.model = mujoco.MjModel.from_xml_path(str(mj_model_path))
+        self.data = mujoco.MjData(self.model)
+
+
+    def get_current_pos(self) -> np.ndarray:
+        return self.data.qpos[:].copy()
+
+
+    def get_dof_limit(self, name: str) -> np.ndarray:
+        joint = self.model.joint(name)
+
+        if not joint.limited.item():
+            return np.array([-np.inf, np.inf])
+
+        return joint.range.copy()
+
+
+    def forward_kinematics(self, q: np.ndarray) -> None:
+        if q.shape != (self.model.nq,):
+            raise ValueError(f"Expected q shape ({self.model.nq},), got {q.shape}")
+
+        self.data.qpos[:] = q
+
+        mujoco.mj_kinematics(self.model, self.data)
+        mujoco.mj_comPos(self.model, self.data)
+
+
+    def forward_kinematics_dof(self, name: str, q: np.ndarray) -> np.ndarray:
+        self.data.qpos[:] = q
+        mujoco.mj_kinematics(self.model, self.data)
+
+        return self.data.joint(name).xanchor.copy()
+
+
+    def compute_jacobian(self, name: str) -> np.ndarray:
+        joint_id = self.model.joint(name).id
+        body_id = self.model.jnt_bodyid[joint_id]
+
+        position = self.data.xanchor[joint_id]
+
+        jacp = np.zeros((3, self.model.nv))
+
+        mujoco.mj_jac(self.model, self.data, jacp, None, position, body_id)
+
+        return jacp
