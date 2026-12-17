@@ -45,8 +45,14 @@ class RetargetingSolver:
 
         for _ in range(self.params.iterations):
             robot_skeleton = map_robotq_to_skeleton(q, kin)
-            grad = self.cost.direction_gradient(1.0, robot_skeleton, human_skeleton)
-            q = np.clip(q - self.params.rate * grad, q_min, q_max)
+            grad = self.cost.gradient(robot_skeleton, human_skeleton)
+            q_next = np.clip(q - self.params.rate * grad, q_min, q_max)
+
+            if np.linalg.norm(q_next - q) < 1e-6:
+                q = q_next
+                break
+
+            q = q_next
 
         kin.forward_kinematics(q)
         return q

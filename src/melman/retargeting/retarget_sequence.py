@@ -8,11 +8,12 @@ from melman.pose.processing.coordinates import transform_mediapipe_coordinates
 from melman.pose.processing.torso_frame import torso_rotation
 from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
-from melman.pose.skeleton.skeleton import SKELETON_CONNECTIONS, Skeleton
+from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS, Skeleton
 from melman.retargeting.retargeting_cost import RetargetingCost
 from melman.retargeting.retargeting_solver import RetargetingSolver, RetargetingSolverParams
 from melman.robot.melman_kinematics import MelmanKinematics
 from melman.pose.pose_sequence import PoseSequence
+from melman.pose.skeleton.reference_pose import estimate_human_tpose
 
 class RetargetSequence:
 
@@ -26,11 +27,9 @@ class RetargetSequence:
 
     @staticmethod
     def is_valid(skeleton: Skeleton) -> bool:
-        for start, end in SKELETON_CONNECTIONS:
+        for start, end in RETARGETING_CONNECTIONS:
             segment = getattr(skeleton, end) - getattr(skeleton, start)
-            length = np.linalg.norm(segment)
-
-            if not np.isfinite(length) or length < 1e-8:
+            if not np.isfinite(segment).all():
                 return False
 
         return True
@@ -139,11 +138,31 @@ def main() -> None:
     timestamps = pose_sequence.timestamps_ms
     poses = pose_sequence.landmarks
 
+    transformed_poses = transform_mediapipe_coordinates(poses.copy())
+    human_skeletons = []
+
+    for pose in transformed_poses:
+        if not np.isfinite(pose).all():
+            continue
+
+        skeleton = map_mediapipe_to_skeleton(pose.astype(np.float64))
+
+        if not RetargetSequence.is_valid(skeleton):
+            continue
+
+        human_skeletons.append(skeleton)
+
+    human_tpose = estimate_human_tpose(human_skeletons)
+
     kinematics = MelmanKinematics(Path("assets/melman/melman_raw.xml"))
 
-    cost = RetargetingCost(kinematics)
+    q_tpose = kinematics.model.qpos0.copy()
 
-    params = RetargetingSolverParams(iterations=100, rate=0.05)
+    robot_tpose = map_robotq_to_skeleton(q_tpose, kinematics)
+    
+    cost = RetargetingCost(kinematics, robot_tpose, human_tpose)
+
+    params = RetargetingSolverParams(iterations=1500, rate=0.002)
 
     solver = RetargetingSolver(params, cost)
 

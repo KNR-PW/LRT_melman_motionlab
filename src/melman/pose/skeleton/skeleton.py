@@ -1,5 +1,5 @@
 from dataclasses import dataclass, fields
-
+from itertools import combinations
 import numpy as np
 
 """"
@@ -51,6 +51,33 @@ SKELETON_CONNECTIONS = (
     ("R_ANKLE", "R_HEEL"),
     ("R_ANKLE", "R_TOE"),
     ("R_HEEL", "R_TOE"),
+)
+
+RETARGETING_CONNECTIONS = (
+    *SKELETON_CONNECTIONS,
+
+    # Torso
+    ("L_SHOULDER", "R_SHOULDER"),
+    ("L_HIP", "R_HIP"),
+    ("L_SHOULDER", "R_HIP"),
+    ("R_SHOULDER", "L_HIP"),
+
+    # Arms
+    ("L_SHOULDER", "L_WRIST"),
+    ("R_SHOULDER", "R_WRIST"),
+    ("L_WRIST", "R_WRIST"),
+    ("CHEST", "L_WRIST"),
+    ("CHEST", "R_WRIST"),
+
+    # Legs
+    ("L_HIP", "L_ANKLE"),
+    ("R_HIP", "R_ANKLE"),
+    ("L_KNEE", "R_KNEE"),
+    ("L_ANKLE", "R_ANKLE"),
+
+    # Arms - pelvis relations
+    ("PELVIS", "L_WRIST"),
+    ("PELVIS", "R_WRIST"),
 )
 
 @dataclass(frozen=True)
