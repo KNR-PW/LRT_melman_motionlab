@@ -5,6 +5,33 @@ from matplotlib import animation
 from melman.pose.skeleton.skeleton import SKELETON_CONNECTIONS, Skeleton
 
 
+def compare_tposes(human: Skeleton, robot: Skeleton) -> None:
+    """Compare reference geometry at a common scale, centred on each pelvis."""
+    fig = plt.figure(figsize=(11, 6), layout="constrained")
+    axes = fig.subplots(1, 2, subplot_kw={"projection": "3d"})
+    poses = (human, robot)
+    radius = 1.1 * max(
+        np.max(np.abs(getattr(pose, name) - pose.PELVIS))
+        for pose in poses for edge in SKELETON_CONNECTIONS for name in edge
+    )
+    for ax, pose, label in zip(axes, poses, ("Human", "Melman")):
+        span = np.linalg.norm(pose.L_WRIST - pose.R_WRIST)
+        ax.set_title(f"{label}  |  wrist span {span:.3f} m")
+        for start, end in SKELETON_CONNECTIONS:
+            segment = np.stack([getattr(pose, start), getattr(pose, end)]) - pose.PELVIS
+            color = {"L": "tab:blue", "R": "tab:orange"}.get(end[0], "0.3")
+            ax.plot(*segment.T, color=color, marker="o", markersize=4, linewidth=2)
+        limits = (-radius, radius)
+        ax.set(xlim=limits, ylim=limits, zlim=limits, xlabel="X [m]", ylabel="Y [m]", zlabel="Z [m]")
+        ax.locator_params(axis="x", nbins=3)
+        ax.locator_params(axis="y", nbins=5)
+        ax.locator_params(axis="z", nbins=5)
+        ax.set_box_aspect((1, 1, 1))
+        ax.set_proj_type("ortho")
+        ax.view_init(elev=8, azim=15)
+    plt.show()
+
+
 def visualize_skeleton(skeleton: Skeleton):
     fig = plt.figure()
     ax = fig.add_subplot(projection="3d")

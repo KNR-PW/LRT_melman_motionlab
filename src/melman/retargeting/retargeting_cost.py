@@ -1,10 +1,12 @@
 
-from melman.pose.skeleton.skeleton import Skeleton, RETARGETING_CONNECTIONS
-import numpy as np
-from melman.robot.melman_kinematics import MelmanKinematics
 from dataclasses import fields
+
+import numpy as np
+
 from melman.pose.skeleton.melman_mapping import get_body_name
 from melman.pose.skeleton.reference_pose import compute_reference_lengths
+from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS, Skeleton
+from melman.robot.melman_kinematics import MelmanKinematics
 
 
 class RetargetingCost:

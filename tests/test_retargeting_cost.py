@@ -4,32 +4,36 @@ import numpy as np
 import pytest
 
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
-from melman.pose.skeleton.skeleton import SKELETON_CONNECTIONS
-from melman.retargeting.retargeting_cost import RetargetingCost
+from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS
 
 
-def test_identical_skeletons_have_zero_cost(kinematics):
+def test_identical_skeletons_have_zero_cost(kinematics, cost):
     skeleton = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
-    cost = RetargetingCost(kinematics)
 
     assert cost.compute(skeleton, skeleton) == pytest.approx(0.0)
 
 
-def test_one_perpendicular_segment_has_cost_two(kinematics):
+def test_wrist_displacement_affects_all_incident_edges(kinematics, cost):
     robot = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
     forearm = robot.L_WRIST - robot.L_ELBOW
     perpendicular = np.cross(forearm, [0.0, 1.0, 0.0])
     target = replace(robot, L_WRIST=robot.L_ELBOW + perpendicular)
 
-    assert RetargetingCost(kinematics).compute(robot, target) == pytest.approx(2.0)
+    displacement = np.linalg.norm(target.L_WRIST - robot.L_WRIST)
+    expected = sum(
+        (displacement / cost.robot_reference_lengths[edge]) ** 2
+        for edge in RETARGETING_CONNECTIONS if "L_WRIST" in edge
+    )
+    assert expected > 2.0
+    assert cost.compute(robot, target) == pytest.approx(expected)
 
 
-def test_public_gradient_returns_one_value_per_joint(kinematics):
+def test_public_gradient_returns_one_value_per_joint(kinematics, cost):
     q = kinematics.model.qpos0
     target = map_robotq_to_skeleton(q + 0.15, kinematics)
     robot = map_robotq_to_skeleton(q, kinematics)
 
-    gradient = RetargetingCost(kinematics).gradient(robot, target)
+    gradient = cost.gradient(robot, target)
 
     assert isinstance(gradient, np.ndarray)
     assert gradient.shape == q.shape
@@ -37,25 +41,16 @@ def test_public_gradient_returns_one_value_per_joint(kinematics):
 
 
 @pytest.mark.parametrize("pose_scale", [0.0, 0.25, -0.4])
-def test_direction_gradient_matches_central_differences(kinematics, pose_scale):
+def test_graph_gradient_matches_central_differences(kinematics, cost, pose_scale):
     q_reference = kinematics.model.qpos0
     q = q_reference + np.linspace(-pose_scale, pose_scale, q_reference.size)
     target = map_robotq_to_skeleton(q_reference + 0.15, kinematics)
     robot = map_robotq_to_skeleton(q, kinematics)
-    analytical = RetargetingCost(kinematics).direction_gradient(1.0, robot, target)
-
-    def directions(skeleton):
-        segments = np.stack([
-            getattr(skeleton, end) - getattr(skeleton, start)
-            for start, end in SKELETON_CONNECTIONS
-        ])
-        return segments / np.linalg.norm(segments, axis=1, keepdims=True)
-
-    target_directions = directions(target)
+    analytical = cost.gradient(robot, target)
 
     def objective(configuration):
         candidate = map_robotq_to_skeleton(configuration, kinematics)
-        return np.sum((directions(candidate) - target_directions) ** 2)
+        return cost.compute(candidate, target)
 
     step = 1e-6
     numerical = np.array([

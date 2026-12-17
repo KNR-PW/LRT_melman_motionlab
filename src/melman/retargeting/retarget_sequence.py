@@ -4,16 +4,20 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from melman.pose.pose_sequence import PoseSequence
 from melman.pose.processing.coordinates import transform_mediapipe_coordinates
 from melman.pose.processing.torso_frame import torso_rotation
 from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
-from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
+from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
+from melman.pose.skeleton.reference_pose import estimate_human_tpose
 from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS, Skeleton
 from melman.retargeting.retargeting_cost import RetargetingCost
-from melman.retargeting.retargeting_solver import RetargetingSolver, RetargetingSolverParams
+from melman.retargeting.retargeting_solver import (
+    RetargetingSolver,
+    RetargetingSolverParams,
+)
 from melman.robot.melman_kinematics import MelmanKinematics
-from melman.pose.pose_sequence import PoseSequence
-from melman.pose.skeleton.reference_pose import estimate_human_tpose
+
 
 class RetargetSequence:
 
@@ -123,6 +127,7 @@ class RetargetSequence:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a reference joint trajectory from a video.")
     parser.add_argument("video_path", type=Path)
+    parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
     args = parser.parse_args()
 
     if not args.video_path.is_file():
@@ -156,13 +161,15 @@ def main() -> None:
 
     kinematics = MelmanKinematics(Path("assets/melman/melman_raw.xml"))
 
-    q_tpose = kinematics.model.qpos0.copy()
+    robot_tpose = melman_tpose(kinematics)
+    if args.show_tpose:
+        from melman.visualization.skeleton_viewer import compare_tposes
+        compare_tposes(human_tpose, robot_tpose)
+        return
 
-    robot_tpose = map_robotq_to_skeleton(q_tpose, kinematics)
-    
     cost = RetargetingCost(kinematics, robot_tpose, human_tpose)
 
-    params = RetargetingSolverParams(iterations=1500, rate=0.002)
+    params = RetargetingSolverParams(iterations=1000, rate=0.01)
 
     solver = RetargetingSolver(params, cost)
 

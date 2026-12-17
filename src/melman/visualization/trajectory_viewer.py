@@ -1,5 +1,6 @@
-from pathlib import Path
+import argparse
 import time
+from pathlib import Path
 
 import cv2 as cv
 import numpy as np
@@ -116,9 +117,13 @@ class TrajectoryViewer:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Play the source video alongside Melman's trajectory.")
+    parser.add_argument("video_path", type=Path, nargs="?", default=Path("data/examples/boxing.mp4"))
+    video_path = parser.parse_args().video_path
     model_path = Path("assets/melman/melman_raw.xml")
-    video_path = Path("data/examples/boxing.mp4")
-    trajectory_path = Path("data/trajectories/boxing.npz")
+    trajectory_path = Path("data/trajectories") / f"{video_path.stem}.npz"
+    if not trajectory_path.is_file():
+        raise FileNotFoundError(f"Missing {trajectory_path}. Run retarget_sequence first.")
 
     renderer = MelmanRenderer(model_path=model_path, width=640, height=720)
     viewer = None

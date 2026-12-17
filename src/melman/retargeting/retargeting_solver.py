@@ -1,8 +1,10 @@
-from melman.retargeting.retargeting_cost import RetargetingCost
-from dataclasses import dataclass, fields
-from melman.pose.skeleton.skeleton import Skeleton
+from dataclasses import dataclass
+
 import numpy as np
+
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
+from melman.pose.skeleton.skeleton import Skeleton
+from melman.retargeting.retargeting_cost import RetargetingCost
 
 
 @dataclass(frozen=True)

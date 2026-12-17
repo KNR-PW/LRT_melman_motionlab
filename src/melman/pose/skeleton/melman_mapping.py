@@ -4,6 +4,23 @@ from melman.pose.skeleton.skeleton import Skeleton
 from melman.robot.melman_kinematics import MelmanKinematics
 
 
+def melman_tpose(kinematics: MelmanKinematics) -> Skeleton:
+    """Return the FK reference with both arms horizontal, preserving the current pose."""
+    q = kinematics.model.qpos0.copy()
+    for name, angle in (("LAx", -np.pi / 2), ("RAx", np.pi / 2)):
+        joint = kinematics.model.joint(name)
+        lower, upper = kinematics.get_dof_limit(name)
+        if not lower <= angle <= upper:
+            raise ValueError(f"T-pose exceeds limits for {name}")
+        q[joint.qposadr.item()] = angle
+
+    previous = kinematics.data.qpos.copy()
+    try:
+        return map_robotq_to_skeleton(q, kinematics)
+    finally:
+        kinematics.forward_kinematics(previous)
+
+
 def map_robotq_to_skeleton(q: np.ndarray, kinematics: MelmanKinematics) -> Skeleton:
     """Return Melman's landmarks in the world frame, in metres."""
 

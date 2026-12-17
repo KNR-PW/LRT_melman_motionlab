@@ -1,7 +1,11 @@
 
-from melman.pose.skeleton.skeleton import Skeleton, SKELETON_CONNECTIONS, RETARGETING_CONNECTIONS
-
 import numpy as np
+
+from melman.pose.skeleton.skeleton import (
+    RETARGETING_CONNECTIONS,
+    SKELETON_CONNECTIONS,
+    Skeleton,
+)
 
 
 def estimate_bone_lengths(skeletons: list[Skeleton]) -> dict[tuple[str, str], float]:
@@ -33,19 +37,14 @@ def reconstruct_tpose(bone_lengths: dict[tuple[str, str], float]) -> Skeleton:
     def length(start: str, end: str) -> float:
         return bone_lengths[(start, end)]
 
-    # Coordinate system:
-    # X - right
-    # Y - forward
-    # Z - up
-
-    right = np.array([1.0, 0.0, 0.0])
-    left = np.array([-1.0, 0.0, 0.0])
+    # Melman torso frame: X forward, Y left, Z up.
+    forward = np.array([1.0, 0.0, 0.0])
+    left = np.array([0.0, 1.0, 0.0])
+    right = -left
     up = np.array([0.0, 0.0, 1.0])
-    down = np.array([0.0, 0.0, -1.0])
-    forward = np.array([0.0, 1.0, 0.0])
+    down = -up
 
     # Torso
-
     pelvis = np.zeros(3)
     chest = (pelvis + up * length("CHEST", "PELVIS"))
 
@@ -146,6 +145,8 @@ def compute_reference_lengths(tpose: Skeleton, connections: tuple[tuple[str, str
 
 def estimate_human_tpose(skeletons: list[Skeleton]) -> Skeleton:
 
+    if not skeletons:
+        raise ValueError("No valid skeletons for human T-pose estimation")
     bone_lengths = estimate_bone_lengths(skeletons)
 
     return reconstruct_tpose(bone_lengths)

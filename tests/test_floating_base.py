@@ -3,7 +3,6 @@ import numpy as np
 
 from melman.pose.processing.coordinates import transform_mediapipe_coordinates
 from melman.retargeting.retarget_sequence import RetargetSequence
-from melman.retargeting.retargeting_cost import RetargetingCost
 from melman.retargeting.retargeting_solver import RetargetingSolver, RetargetingSolverParams
 from melman.robot.floating_base import load_floating_model
 
@@ -25,14 +24,14 @@ def test_floating_model_preserves_neutral_pose_and_joint_order(kinematics):
     np.testing.assert_allclose(data.xpos, kinematics.data.xpos)
 
 
-def test_torso_rotation_keeps_pelvis_fixed_and_holds_missing_frame(kinematics):
+def test_torso_rotation_keeps_pelvis_fixed_and_holds_missing_frame(kinematics, cost):
     # Synthetic landmarks with the lateral axis along Y and the spine along Z.
     pose = np.random.default_rng(42).normal(size=(33, 3))
     pose[[11, 12, 23, 24]] = [[0, 1, 2], [0, -1, 2], [0, 1, 0], [0, -1, 0]]
     yaw = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
     world = np.stack([pose, pose @ yaw.T, np.full_like(pose, np.nan)])
     raw = world @ transform_mediapipe_coordinates(np.eye(3)).T
-    solver = RetargetingSolver(RetargetingSolverParams(1, 0.01), RetargetingCost(kinematics))
+    solver = RetargetingSolver(RetargetingSolverParams(1, 0.01), cost)
     sequence = RetargetSequence(solver)
     result = sequence.solve(np.array([0, 500, 540]), raw)
     np.testing.assert_array_equal(result["valid"], [True, True, False])
