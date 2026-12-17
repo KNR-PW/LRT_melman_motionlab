@@ -10,6 +10,7 @@ from melman.pose.estimators.mediapipe_params import MediaPipeParams
 from melman.pose.processing.coordinates import transform_mediapipe_coordinates
 from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
 from melman.visualization.skeleton_viewer import animate_skeleton
+from melman.pose.pose_sequence import PoseSequence
 
 
 def iter_frames(video_path: Path):
@@ -55,25 +56,78 @@ def estimate_poses(estimator: IPoseEstimator, video_path: Path) -> tuple[np.ndar
     return np.array(timestamps, dtype=np.int64), np.stack(poses)
 
 
+def extract_pose_sequence(estimator: MediaPipeEstimator, video_path: Path) -> PoseSequence:
+    timestamps = []
+    measurements = []
+
+    for frame, timestamp in iter_frames(video_path):
+
+        frame_rgb = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
+
+        measurement = estimator.estimate(frame_rgb, timestamp)
+
+        timestamps.append(timestamp)
+        measurements.append(measurement)
+
+    if not measurements:
+        raise RuntimeError("No frames in video")
+
+    measurements = np.stack(measurements)
+
+    landmarks = measurements[:, :, :3]
+    visibility = measurements[:, :, 3]
+    presence = measurements[:, :, 4]
+
+    valid = np.isfinite(landmarks).all(axis=(1, 2))
+
+    return PoseSequence(
+        timestamps_ms=np.array(timestamps, dtype=np.int64),
+        landmarks=landmarks,
+        visibility=visibility,
+        presence=presence,
+        valid=valid,
+    )
+
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("video_path", type=Path, help="Path to .mp4 file")
+    parser = argparse.ArgumentParser(description="Extract MediaPipe pose sequence from a video.")
+    parser.add_argument("video_path", type=Path)
+    parser.add_argument("--visualize", action="store_true", help="Display the extracted skeleton sequence.")
+
     args = parser.parse_args()
 
     if not args.video_path.is_file():
-        raise SystemExit("Error: Path to video file doesn't exists")
+        raise FileNotFoundError(args.video_path)
 
-    params = MediaPipeParams()
+    estimator = MediaPipeEstimator(model_path=Path("models/pose_landmarker_heavy.task"), params=MediaPipeParams())
 
-    estimator = MediaPipeEstimator(model_path=Path("models/pose_landmarker_heavy.task"), params=params)
+    try:
+        sequence = extract_pose_sequence(estimator, args.video_path)
 
-    timestamps, poses = estimate_poses(estimator, args.video_path)
+    finally:
+        estimator.landmarker.close()
 
-    poses = transform_mediapipe_coordinates(poses)
+    output_path = Path("data/poses") / f"{args.video_path.stem}.npz"
 
-    skeletons = [map_mediapipe_to_skeleton(pose) for pose in poses]
-    animate_skeleton(skeletons, timestamps)
+    sequence.save(output_path)
+
+    print(f"Pose sequence saved to {output_path}")
+    print(f"Total frames: {len(sequence)}")
+    print(f"Valid frames: {sequence.valid.sum()}")
+    print(f"Landmarks shape: {sequence.landmarks.shape}")
+
+    if sequence.valid.any():
+        print(f"Mean visibility: {np.nanmean(sequence.visibility):.4f}")
+        print(f"Mean presence: {np.nanmean(sequence.presence):.4f}")
+
+    if args.visualize:
+
+        poses = transform_mediapipe_coordinates(sequence.landmarks)
+
+        skeletons = [map_mediapipe_to_skeleton(pose) for pose in poses]
+
+        animate_skeleton(skeletons, sequence.timestamps_ms)
+
 
 if __name__ == "__main__":
     main()

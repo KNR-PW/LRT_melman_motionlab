@@ -1,23 +1,27 @@
 import argparse
 from pathlib import Path
 
+import mujoco
 import numpy as np
 
-from melman.pose.estimators.mediapipe_estimator import MediaPipeEstimator
-from melman.pose.estimators.mediapipe_params import MediaPipeParams
-from melman.pose.extract_pose import estimate_poses
 from melman.pose.processing.coordinates import transform_mediapipe_coordinates
+from melman.pose.processing.torso_frame import torso_rotation
 from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
 from melman.pose.skeleton.skeleton import SKELETON_CONNECTIONS, Skeleton
 from melman.retargeting.retargeting_cost import RetargetingCost
 from melman.retargeting.retargeting_solver import RetargetingSolver, RetargetingSolverParams
 from melman.robot.melman_kinematics import MelmanKinematics
+from melman.pose.pose_sequence import PoseSequence
 
 class RetargetSequence:
 
-    def __init__(self, solver: RetargetingSolver):
+    def __init__(self, solver: RetargetingSolver, max_base_speed: float = 2 * np.pi):
+        """Limit changes of the estimated torso orientation in radians per second."""
+        if not np.isfinite(max_base_speed) or max_base_speed <= 0:
+            raise ValueError("max_base_speed must be finite and positive")
         self.solver = solver
+        self.max_base_speed = max_base_speed
     
 
     @staticmethod
@@ -41,8 +45,14 @@ class RetargetSequence:
 
         if poses.shape != (n, 33, 3) or n == 0:
             raise ValueError("Expected one MediaPipe pose per timestamp")
+        if not np.isfinite(timestamps_ms).all() or np.any(np.diff(timestamps_ms) <= 0):
+            raise ValueError("Expected finite, increasing timestamps")
 
         q_ref = np.empty((n, model.nq))
+        pivot = map_robotq_to_skeleton(q, kin).PELVIS
+        base_position = np.zeros((n, 3))
+        base_quat = np.zeros((n, 4))
+        base_quat[:, 0] = 1.0
         valid = np.zeros(n, dtype=bool)
         cost = np.full(n, np.nan)
 
@@ -50,24 +60,52 @@ class RetargetSequence:
 
         for i, pose in enumerate(poses):
             q_ref[i] = q
+            if i:
+                base_position[i] = base_position[i - 1]
+                base_quat[i] = base_quat[i - 1]
 
+            if not np.isfinite(pose).all():
+                continue
+            pose = pose.astype(np.float64)
             human_skeleton = map_mediapipe_to_skeleton(pose)
 
             if not self.is_valid(human_skeleton):
                 continue
 
-            candidate = self.solver.solve(q, human_skeleton)
+            rotation = torso_rotation(human_skeleton)
+            if rotation is None:
+                continue
+
+            quat = np.empty(4)
+            mujoco.mju_mat2Quat(quat, rotation.ravel())
+            if i:
+                dt = (timestamps_ms[i] - timestamps_ms[i - 1]) / 1000
+                delta = np.empty(3)
+                mujoco.mju_subQuat(delta, quat, base_quat[i - 1])
+                angle = np.linalg.norm(delta)
+                if angle > self.max_base_speed * dt:
+                    quat = base_quat[i - 1].copy()
+                    mujoco.mju_quatIntegrate(quat, delta, self.max_base_speed * dt / angle)
+                    mujoco.mju_quat2Mat(rotation.ravel(), quat)
+                if np.dot(quat, base_quat[i - 1]) < 0:
+                    quat *= -1
+
+            local_pose = (pose - human_skeleton.PELVIS) @ rotation
+            target = map_mediapipe_to_skeleton(local_pose)
+            candidate = self.solver.solve(q, target)
 
             if not np.isfinite(candidate).all():
                 continue
 
             robot_skeleton = map_robotq_to_skeleton(candidate, kin)
 
-            error = self.solver.cost.compute(robot_skeleton, human_skeleton)
+            error = self.solver.cost.compute(robot_skeleton, target)
 
             if np.isfinite(error):
                 q = candidate
                 q_ref[i] = q
+                base_position[i] = pivot - rotation @ pivot
+                base_quat[i] = quat
                 cost[i] = error
                 valid[i] = True
 
@@ -77,6 +115,8 @@ class RetargetSequence:
             "timestamps_ms": timestamps_ms,
             "joint_names": np.array(joint_names),
             "q_ref": q_ref,
+            "base_position": base_position,
+            "base_quat": base_quat,
             "valid": valid,
             "cost": cost,
         }
@@ -89,12 +129,15 @@ def main() -> None:
     if not args.video_path.is_file():
         raise FileNotFoundError(args.video_path)
 
-    estimator = MediaPipeEstimator(model_path=Path("models/pose_landmarker_heavy.task"), params=MediaPipeParams(),)
+    pose_path = Path("data/poses") / f"{args.video_path.stem}.npz"
 
-    try:
-        timestamps, poses = estimate_poses(estimator, args.video_path)
-    finally:
-        estimator.landmarker.close()
+    if not pose_path.is_file():
+        raise FileNotFoundError(f"Pose sequence not found: {pose_path}. Run extract_pose first.")
+
+    pose_sequence = PoseSequence.load(pose_path)
+
+    timestamps = pose_sequence.timestamps_ms
+    poses = pose_sequence.landmarks
 
     kinematics = MelmanKinematics(Path("assets/melman/melman_raw.xml"))
 

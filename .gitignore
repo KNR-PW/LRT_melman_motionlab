@@ -11,4 +11,5 @@ wheels/
 
 assets/melman/
 data/trajectories/
+data/poses/
 .vscode/

@@ -26,12 +26,12 @@ class MediaPipeEstimator(IPoseEstimator):
 
 
     def estimate(self, frame: np.ndarray, timestamp_ms: int) -> np.ndarray:
-        """Return (33, 3) world coordinates or all NaNs if no pose is detected."""
+        """Return (33, 5) landmarks with XYZ, visibility and presence."""
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame)
         result = self.landmarker.detect_for_video(mp_image, timestamp_ms)
 
         if not result.pose_world_landmarks:
-            return np.full((33, 3), np.nan, dtype=np.float32)
+            return np.full((33, 5), np.nan, dtype=np.float32)
 
         landmarks = result.pose_world_landmarks[0]
-        return np.array([[lm.x, lm.y, lm.z] for lm in landmarks], dtype=np.float32)
+        return np.array([[lm.x, lm.y, lm.z, lm.visibility, lm.presence] for lm in landmarks], dtype=np.float32)
