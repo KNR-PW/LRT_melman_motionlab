@@ -10,7 +10,11 @@ from melman.pose.processing.torso_frame import torso_rotation
 from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
 from melman.pose.skeleton.reference_pose import estimate_human_tpose
-from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS, Skeleton
+from melman.pose.skeleton.skeleton import (
+    COMPLETE_CONNECTIONS,
+    RETARGETING_CONNECTIONS,
+    Skeleton,
+)
 from melman.retargeting.proximity_weights import compute_proximity_weights
 from melman.retargeting.retargeting_cost import RetargetingCost
 from melman.retargeting.retargeting_solver import (
@@ -34,8 +38,8 @@ class RetargetSequence:
     
 
     @staticmethod
-    def is_valid(skeleton: Skeleton) -> bool:
-        for start, end in RETARGETING_CONNECTIONS:
+    def is_valid(skeleton: Skeleton, connections: tuple[tuple[str, str]] = RETARGETING_CONNECTIONS) -> bool:
+        for start, end in connections:
             segment = getattr(skeleton, end) - getattr(skeleton, start)
             if not np.isfinite(segment).all():
                 return False
@@ -46,6 +50,7 @@ class RetargetSequence:
     def solve(self, timestamps_ms: np.ndarray, poses: np.ndarray) -> dict[str, np.ndarray]:
         kin = self.solver.cost.kin
         model = kin.model
+        connections = self.solver.cost.connections
 
         q = model.qpos0.copy()
         n = len(timestamps_ms)
@@ -76,7 +81,7 @@ class RetargetSequence:
             pose = pose.astype(np.float64)
             human_skeleton = map_mediapipe_to_skeleton(pose)
 
-            if not self.is_valid(human_skeleton):
+            if not self.is_valid(human_skeleton, connections):
                 continue
 
             rotation = torso_rotation(human_skeleton)
@@ -99,7 +104,7 @@ class RetargetSequence:
 
             local_pose = (pose - human_skeleton.PELVIS) @ rotation
             target = map_mediapipe_to_skeleton(local_pose)
-            weights = compute_proximity_weights(target, self.proximity_c)
+            weights = compute_proximity_weights(target, self.proximity_c, connections)
             candidate = self.solver.solve(q, target, weights)
 
             if not np.isfinite(candidate).all():
@@ -135,6 +140,7 @@ def main() -> None:
     parser.add_argument("--proximity-c", type=float, default=0.0, help="Proximity weighting coefficient in inverse metres (0 for uniform weights)")
     parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
     args = parser.parse_args()
+    connections = COMPLETE_CONNECTIONS
 
     if not args.video_path.is_file():
         raise FileNotFoundError(args.video_path)
@@ -158,7 +164,7 @@ def main() -> None:
 
         skeleton = map_mediapipe_to_skeleton(pose.astype(np.float64))
 
-        if not RetargetSequence.is_valid(skeleton):
+        if not RetargetSequence.is_valid(skeleton, connections):
             continue
 
         human_skeletons.append(skeleton)
@@ -173,9 +179,11 @@ def main() -> None:
         compare_tposes(human_tpose, robot_tpose)
         return
 
-    cost = RetargetingCost(kinematics, robot_tpose, human_tpose)
+    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections)
+    print(f"Graph edges: {len(connections)}")
+    print(f"Proximity coefficient: {args.proximity_c}")
 
-    params = RetargetingSolverParams(iterations=1000, rate=0.01)
+    params = RetargetingSolverParams(iterations=300, rate=0.01)
 
     solver = RetargetingSolver(params, cost)
 

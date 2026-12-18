@@ -126,7 +126,7 @@ def reconstruct_tpose(bone_lengths: dict[tuple[str, str], float]) -> Skeleton:
     )
 
 
-def compute_reference_lengths(tpose: Skeleton, connections: tuple[tuple[str, str]] = RETARGETING_CONNECTIONS) -> dict[tuple[str, str], float]:
+def compute_reference_lengths(tpose: Skeleton, connections: tuple[tuple[str, str], ...] = RETARGETING_CONNECTIONS) -> dict[tuple[str, str], float]:
 
     reference_lengths = {}
 

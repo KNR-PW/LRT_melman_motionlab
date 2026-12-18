@@ -1,4 +1,5 @@
 from dataclasses import dataclass, fields
+from itertools import combinations
 
 import numpy as np
 
@@ -120,3 +121,6 @@ class Skeleton:
                 raise ValueError(f"{f.name} must have shape (3,), got {value.shape}")
             if not (np.isfinite(value).all() or np.isnan(value).all()):
                 raise ValueError(f"{f.name} must contain three finite coordinates or three NaNs")
+
+
+COMPLETE_CONNECTIONS = tuple(combinations((field.name for field in fields(Skeleton)), 2))

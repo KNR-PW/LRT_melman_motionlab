@@ -11,10 +11,11 @@ from melman.robot.melman_kinematics import MelmanKinematics
 
 class RetargetingCost:
 
-    def __init__(self, kinematics: MelmanKinematics, robot_tpose: Skeleton, human_tpose: Skeleton):
+    def __init__(self, kinematics: MelmanKinematics, robot_tpose: Skeleton, human_tpose: Skeleton, connections: tuple[tuple[str, str], ...] = RETARGETING_CONNECTIONS):
         self.kin = kinematics
-        self.robot_reference_lengths = compute_reference_lengths(robot_tpose)
-        self.human_reference_lengths = compute_reference_lengths(human_tpose)
+        self.connections = connections
+        self.robot_reference_lengths = compute_reference_lengths(robot_tpose, self.connections)
+        self.human_reference_lengths = compute_reference_lengths(human_tpose, self.connections)
 
 
     def compute(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float]) -> float:
@@ -25,7 +26,7 @@ class RetargetingCost:
 
         cost = 0.0
 
-        for start, end in RETARGETING_CONNECTIONS:
+        for start, end in self.connections:
 
             weight = weights[(start, end)]
             v_rob = getattr(robot_skeleton, end) - getattr(robot_skeleton, start)
@@ -59,7 +60,7 @@ class RetargetingCost:
 
             skeleton_jacobian[name] = self.kin.compute_jacobian(body_name, position)
 
-        for start, end in RETARGETING_CONNECTIONS:
+        for start, end in self.connections:
             weight = weights[(start, end)]
             v_hum = getattr(human_skeleton, end) - getattr(human_skeleton, start)
             v_rob = getattr(robot_skeleton, end) - getattr(robot_skeleton, start)

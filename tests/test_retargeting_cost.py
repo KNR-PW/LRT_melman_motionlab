@@ -1,11 +1,24 @@
-from dataclasses import replace
+from collections import Counter
+from dataclasses import fields, replace
 
 import numpy as np
 import pytest
 
-from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
-from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS
+from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
+from melman.pose.skeleton.skeleton import (
+    COMPLETE_CONNECTIONS,
+    RETARGETING_CONNECTIONS,
+    Skeleton,
+)
 from melman.retargeting.proximity_weights import compute_proximity_weights
+from melman.retargeting.retargeting_cost import RetargetingCost
+
+
+def test_complete_graph_has_all_unique_pairs():
+    assert len(COMPLETE_CONNECTIONS) == 153
+    assert all(a != b for a, b in COMPLETE_CONNECTIONS)
+    assert len({frozenset(edge) for edge in COMPLETE_CONNECTIONS}) == 153
+    assert Counter(name for edge in COMPLETE_CONNECTIONS for name in edge) == {f.name: 17 for f in fields(Skeleton)}
 
 
 def test_identical_skeletons_have_zero_cost(kinematics, cost):
@@ -45,12 +58,18 @@ def test_public_gradient_returns_one_value_per_joint(kinematics, cost):
 
 @pytest.mark.parametrize("pose_scale", [0.0, 0.25, -0.4])
 @pytest.mark.parametrize("c", [0.0, 2.0, 5.0])
-def test_graph_gradient_matches_central_differences(kinematics, cost, pose_scale, c):
+@pytest.mark.parametrize("edges", [RETARGETING_CONNECTIONS, COMPLETE_CONNECTIONS], ids=["extended", "complete"])
+def test_graph_gradient_matches_central_differences(kinematics, pose_scale, c, edges):
+    reference = melman_tpose(kinematics)
+    cost = RetargetingCost(kinematics, reference, reference, edges)
+    for lengths in (cost.robot_reference_lengths, cost.human_reference_lengths):
+        assert set(lengths) == set(edges)
+        assert all(np.isfinite(length) and length > 0 for length in lengths.values())
     q_reference = kinematics.model.qpos0
     q = q_reference + np.linspace(-pose_scale, pose_scale, q_reference.size)
     target = map_robotq_to_skeleton(q_reference + 0.15, kinematics)
     robot = map_robotq_to_skeleton(q, kinematics)
-    weights = compute_proximity_weights(target, c)
+    weights = compute_proximity_weights(target, c, edges)
     analytical = cost.gradient(robot, target, weights)
 
     def objective(configuration):

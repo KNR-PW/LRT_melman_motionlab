@@ -4,10 +4,15 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
+from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
+from melman.pose.skeleton.skeleton import COMPLETE_CONNECTIONS, RETARGETING_CONNECTIONS
 from melman.retargeting.proximity_weights import compute_proximity_weights
 from melman.retargeting.retarget_sequence import RetargetSequence
-from melman.retargeting.retargeting_solver import RetargetingSolver, RetargetingSolverParams
+from melman.retargeting.retargeting_cost import RetargetingCost
+from melman.retargeting.retargeting_solver import (
+    RetargetingSolver,
+    RetargetingSolverParams,
+)
 
 
 def test_solve_recovers_reachable_pose_and_updates_kinematics(kinematics, cost):
@@ -36,7 +41,10 @@ def test_solve_recovers_reachable_pose_and_updates_kinematics(kinematics, cost):
     assert point_rmse(final_pose) < 0.002
 
 
-def test_sequence_shares_one_set_of_weights_per_valid_frame(cost):
+@pytest.mark.parametrize("edges", [RETARGETING_CONNECTIONS, COMPLETE_CONNECTIONS], ids=["extended", "complete"])
+def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges):
+    reference = melman_tpose(kinematics)
+    cost = RetargetingCost(kinematics, reference, reference, edges)
     solver = RetargetingSolver(RetargetingSolverParams(3, 0.002), cost)
     sequence = RetargetSequence(solver, proximity_c=2.0)
     poses = np.random.default_rng(42).normal(size=(3, 33, 3))
@@ -47,7 +55,9 @@ def test_sequence_shares_one_set_of_weights_per_valid_frame(cost):
     np.testing.assert_array_equal(result["valid"], [True, False, True])
     assert weights.call_count == compute.call_count == 2
     for frame, evaluation in zip(weights.call_args_list, compute.call_args_list):
-        target, c = frame.args
+        target, c, connections = frame.args
+        assert connections == edges
+        assert set(evaluation.args[2]) == set(edges)
         assert c == 2.0
         assert evaluation.args[1] is target
         steps = [step for step in gradient.call_args_list if step.args[1] is target]
