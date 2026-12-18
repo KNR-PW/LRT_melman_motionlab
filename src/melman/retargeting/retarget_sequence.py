@@ -11,6 +11,7 @@ from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
 from melman.pose.skeleton.reference_pose import estimate_human_tpose
 from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS, Skeleton
+from melman.retargeting.proximity_weights import compute_proximity_weights
 from melman.retargeting.retargeting_cost import RetargetingCost
 from melman.retargeting.retargeting_solver import (
     RetargetingSolver,
@@ -21,10 +22,13 @@ from melman.robot.melman_kinematics import MelmanKinematics
 
 class RetargetSequence:
 
-    def __init__(self, solver: RetargetingSolver, max_base_speed: float = 2 * np.pi):
+    def __init__(self, solver: RetargetingSolver, max_base_speed: float = 2 * np.pi, proximity_c: float = 0.0):
         """Limit changes of the estimated torso orientation in radians per second."""
         if not np.isfinite(max_base_speed) or max_base_speed <= 0:
             raise ValueError("max_base_speed must be finite and positive")
+        if not np.isfinite(proximity_c) or proximity_c < 0:
+            raise ValueError("proximity_c must be finite and non-negative")
+        self.proximity_c = proximity_c
         self.solver = solver
         self.max_base_speed = max_base_speed
     
@@ -95,14 +99,15 @@ class RetargetSequence:
 
             local_pose = (pose - human_skeleton.PELVIS) @ rotation
             target = map_mediapipe_to_skeleton(local_pose)
-            candidate = self.solver.solve(q, target)
+            weights = compute_proximity_weights(target, self.proximity_c)
+            candidate = self.solver.solve(q, target, weights)
 
             if not np.isfinite(candidate).all():
                 continue
 
             robot_skeleton = map_robotq_to_skeleton(candidate, kin)
 
-            error = self.solver.cost.compute(robot_skeleton, target)
+            error = self.solver.cost.compute(robot_skeleton, target, weights)
 
             if np.isfinite(error):
                 q = candidate
@@ -127,6 +132,7 @@ class RetargetSequence:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a reference joint trajectory from a video.")
     parser.add_argument("video_path", type=Path)
+    parser.add_argument("--proximity-c", type=float, default=0.0, help="Proximity weighting coefficient in inverse metres (0 for uniform weights)")
     parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
     args = parser.parse_args()
 
@@ -173,7 +179,7 @@ def main() -> None:
 
     solver = RetargetingSolver(params, cost)
 
-    sequence = RetargetSequence(solver)
+    sequence = RetargetSequence(solver, proximity_c=args.proximity_c)
     trajectory = sequence.solve(timestamps, poses)
 
     output_path = Path("data/trajectories") / f"{args.video_path.stem}.npz"

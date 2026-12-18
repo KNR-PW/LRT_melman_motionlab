@@ -7,6 +7,7 @@ from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_t
 from melman.pose.skeleton.reference_pose import compute_reference_lengths, estimate_human_tpose
 from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS
 from melman.retargeting.retargeting_cost import RetargetingCost
+from melman.retargeting.proximity_weights import compute_proximity_weights
 
 
 def test_melman_tpose_preserves_robot_state(kinematics):
@@ -36,7 +37,7 @@ def test_reconstructed_reference_matches_melman_geometry(kinematics):
     assert set(lengths) == set(RETARGETING_CONNECTIONS)
     assert lengths == pytest.approx(compute_reference_lengths(robot), abs=0.00016)
     cost = RetargetingCost(kinematics, robot, human)
-    assert cost.compute(standing, standing) < 1e-6
+    assert cost.compute(standing, standing, compute_proximity_weights(standing, 0.0)) < 1e-6
 
 
 def test_no_valid_skeletons():

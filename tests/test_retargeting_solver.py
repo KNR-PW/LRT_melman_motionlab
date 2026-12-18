@@ -1,8 +1,12 @@
 from dataclasses import fields
+from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
+from melman.retargeting.proximity_weights import compute_proximity_weights
+from melman.retargeting.retarget_sequence import RetargetSequence
 from melman.retargeting.retargeting_solver import RetargetingSolver, RetargetingSolverParams
 
 
@@ -17,7 +21,7 @@ def test_solve_recovers_reachable_pose_and_updates_kinematics(kinematics, cost):
         cost,
     )
 
-    result = solver.solve(q_initial, target)
+    result = solver.solve(q_initial, target, compute_proximity_weights(target, 0.0))
 
     np.testing.assert_array_equal(q_initial, initial_snapshot)
     np.testing.assert_array_equal(kinematics.data.qpos, result)
@@ -32,7 +36,26 @@ def test_solve_recovers_reachable_pose_and_updates_kinematics(kinematics, cost):
     assert point_rmse(final_pose) < 0.002
 
 
-def test_solve_enforces_joint_limits_from_out_of_bounds_start(kinematics, cost):
+def test_sequence_shares_one_set_of_weights_per_valid_frame(cost):
+    solver = RetargetingSolver(RetargetingSolverParams(3, 0.002), cost)
+    sequence = RetargetSequence(solver, proximity_c=2.0)
+    poses = np.random.default_rng(42).normal(size=(3, 33, 3))
+    poses[1] = np.nan
+    with patch("melman.retargeting.retarget_sequence.compute_proximity_weights", wraps=compute_proximity_weights) as weights:
+        with patch.object(cost, "gradient", wraps=cost.gradient) as gradient, patch.object(cost, "compute", wraps=cost.compute) as compute:
+            result = sequence.solve(np.array([0, 40, 80]), poses)
+    np.testing.assert_array_equal(result["valid"], [True, False, True])
+    assert weights.call_count == compute.call_count == 2
+    for frame, evaluation in zip(weights.call_args_list, compute.call_args_list):
+        target, c = frame.args
+        assert c == 2.0
+        assert evaluation.args[1] is target
+        steps = [step for step in gradient.call_args_list if step.args[1] is target]
+        assert steps and all(step.args[2] is evaluation.args[2] for step in steps)
+
+
+@pytest.mark.parametrize("c", [0.0, 2.0, 5.0])
+def test_solve_enforces_joint_limits_from_out_of_bounds_start(kinematics, cost, c):
     target = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
     q_initial = np.where(np.arange(kinematics.model.nq) % 2, -10.0, 10.0)
     initial_snapshot = q_initial.copy()
@@ -41,7 +64,7 @@ def test_solve_enforces_joint_limits_from_out_of_bounds_start(kinematics, cost):
         cost,
     )
 
-    result = solver.solve(q_initial, target)
+    result = solver.solve(q_initial, target, compute_proximity_weights(target, c))
 
     assert np.isfinite(result).all()
     for joint_id in range(kinematics.model.njnt):

@@ -17,16 +17,17 @@ class RetargetingCost:
         self.human_reference_lengths = compute_reference_lengths(human_tpose)
 
 
-    def compute(self, robot_skeleton: Skeleton, human_skeleton: Skeleton) -> float:
-        return self.direction_cost(1.0, robot_skeleton, human_skeleton)
+    def compute(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float]) -> float:
+        return self.direction_cost(robot_skeleton, human_skeleton, weights)
 
 
-    def direction_cost(self, weight: float, robot_skeleton: Skeleton, human_skeleton: Skeleton) -> float:
+    def direction_cost(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float]) -> float:
 
         cost = 0.0
 
         for start, end in RETARGETING_CONNECTIONS:
 
+            weight = weights[(start, end)]
             v_rob = getattr(robot_skeleton, end) - getattr(robot_skeleton, start)
             v_hum = getattr(human_skeleton, end) - getattr(human_skeleton, start)
 
@@ -40,11 +41,11 @@ class RetargetingCost:
         return float(cost)
 
 
-    def gradient(self, robot_skeleton: Skeleton, human_skeleton: Skeleton) -> np.ndarray:
-        return self.direction_gradient(1.0, robot_skeleton, human_skeleton)
+    def gradient(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float]) -> np.ndarray:
+        return self.direction_gradient(robot_skeleton, human_skeleton, weights)
 
 
-    def direction_gradient(self, weight: float, robot_skeleton: Skeleton, human_skeleton: Skeleton) -> np.ndarray:
+    def direction_gradient(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float]) -> np.ndarray:
 
         grad = np.zeros(self.kin.model.nv)
 
@@ -59,6 +60,7 @@ class RetargetingCost:
             skeleton_jacobian[name] = self.kin.compute_jacobian(body_name, position)
 
         for start, end in RETARGETING_CONNECTIONS:
+            weight = weights[(start, end)]
             v_hum = getattr(human_skeleton, end) - getattr(human_skeleton, start)
             v_rob = getattr(robot_skeleton, end) - getattr(robot_skeleton, start)
 

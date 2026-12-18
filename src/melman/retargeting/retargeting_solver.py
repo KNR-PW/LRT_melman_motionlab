@@ -33,7 +33,7 @@ class RetargetingSolver:
         self.params = params
 
 
-    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton) -> np.ndarray:
+    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton, weights: dict[tuple[str, str], float]) -> np.ndarray:
         kin = self.cost.kin
         q_min = np.full(kin.model.nq, -np.inf)
         q_max = np.full(kin.model.nq, np.inf)
@@ -47,7 +47,7 @@ class RetargetingSolver:
 
         for _ in range(self.params.iterations):
             robot_skeleton = map_robotq_to_skeleton(q, kin)
-            grad = self.cost.gradient(robot_skeleton, human_skeleton)
+            grad = self.cost.gradient(robot_skeleton, human_skeleton, weights)
             q_next = np.clip(q - self.params.rate * grad, q_min, q_max)
 
             if np.linalg.norm(q_next - q) < 1e-6:
@@ -58,4 +58,3 @@ class RetargetingSolver:
 
         kin.forward_kinematics(q)
         return q
-            

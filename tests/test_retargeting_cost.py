@@ -5,27 +5,30 @@ import pytest
 
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
 from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS
+from melman.retargeting.proximity_weights import compute_proximity_weights
 
 
 def test_identical_skeletons_have_zero_cost(kinematics, cost):
     skeleton = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
 
-    assert cost.compute(skeleton, skeleton) == pytest.approx(0.0)
+    assert cost.compute(skeleton, skeleton, compute_proximity_weights(skeleton, 2.0)) == pytest.approx(0.0)
 
 
-def test_wrist_displacement_affects_all_incident_edges(kinematics, cost):
+@pytest.mark.parametrize("c", [0.0, 2.0])
+def test_wrist_displacement_affects_all_incident_edges(kinematics, cost, c):
     robot = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
     forearm = robot.L_WRIST - robot.L_ELBOW
     perpendicular = np.cross(forearm, [0.0, 1.0, 0.0])
     target = replace(robot, L_WRIST=robot.L_ELBOW + perpendicular)
 
     displacement = np.linalg.norm(target.L_WRIST - robot.L_WRIST)
+    weights = compute_proximity_weights(target, c)
     expected = sum(
-        (displacement / cost.robot_reference_lengths[edge]) ** 2
+        weights[edge] * (displacement / cost.robot_reference_lengths[edge]) ** 2
         for edge in RETARGETING_CONNECTIONS if "L_WRIST" in edge
     )
-    assert expected > 2.0
-    assert cost.compute(robot, target) == pytest.approx(expected)
+    assert expected > 2.0 * weights[("L_ELBOW", "L_WRIST")]
+    assert cost.compute(robot, target, weights) == pytest.approx(expected)
 
 
 def test_public_gradient_returns_one_value_per_joint(kinematics, cost):
@@ -33,7 +36,7 @@ def test_public_gradient_returns_one_value_per_joint(kinematics, cost):
     target = map_robotq_to_skeleton(q + 0.15, kinematics)
     robot = map_robotq_to_skeleton(q, kinematics)
 
-    gradient = cost.gradient(robot, target)
+    gradient = cost.gradient(robot, target, compute_proximity_weights(target, 0.0))
 
     assert isinstance(gradient, np.ndarray)
     assert gradient.shape == q.shape
@@ -41,16 +44,18 @@ def test_public_gradient_returns_one_value_per_joint(kinematics, cost):
 
 
 @pytest.mark.parametrize("pose_scale", [0.0, 0.25, -0.4])
-def test_graph_gradient_matches_central_differences(kinematics, cost, pose_scale):
+@pytest.mark.parametrize("c", [0.0, 2.0, 5.0])
+def test_graph_gradient_matches_central_differences(kinematics, cost, pose_scale, c):
     q_reference = kinematics.model.qpos0
     q = q_reference + np.linspace(-pose_scale, pose_scale, q_reference.size)
     target = map_robotq_to_skeleton(q_reference + 0.15, kinematics)
     robot = map_robotq_to_skeleton(q, kinematics)
-    analytical = cost.gradient(robot, target)
+    weights = compute_proximity_weights(target, c)
+    analytical = cost.gradient(robot, target, weights)
 
     def objective(configuration):
         candidate = map_robotq_to_skeleton(configuration, kinematics)
-        return cost.compute(candidate, target)
+        return cost.compute(candidate, target, weights)
 
     step = 1e-6
     numerical = np.array([
