@@ -33,7 +33,8 @@ class RetargetingSolver:
         self.params = params
 
 
-    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton, weights: dict[tuple[str, str], float]) -> np.ndarray:
+    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton: Skeleton, rotation: np.ndarray, ground_weights: np.ndarray) -> tuple[np.ndarray, float]:
+        """Optimize the local pose and return joint angles and world pelvis height."""
         kin = self.cost.kin
         q_min = np.full(kin.model.nq, -np.inf)
         q_max = np.full(kin.model.nq, np.inf)
@@ -47,7 +48,9 @@ class RetargetingSolver:
 
         for _ in range(self.params.iterations):
             robot_skeleton = map_robotq_to_skeleton(q, kin)
-            grad = self.cost.gradient(robot_skeleton, human_skeleton, weights)
+            # At the height minimum dJ/dh = 0, so only dJ/dq enters the update.
+            height = self.cost.optimal_root_height(robot_skeleton, world_skeleton, rotation, ground_weights)
+            grad, _ = self.cost.gradient(robot_skeleton, human_skeleton, weights, world_skeleton=world_skeleton, rotation=rotation, root_height=height, ground_weights=ground_weights)
             q_next = np.clip(q - self.params.rate * grad, q_min, q_max)
 
             if np.linalg.norm(q_next - q) < 1e-6:
@@ -56,5 +59,5 @@ class RetargetingSolver:
 
             q = q_next
 
-        kin.forward_kinematics(q)
-        return q
+        robot_skeleton = map_robotq_to_skeleton(q, kin)
+        return q, self.cost.optimal_root_height(robot_skeleton, world_skeleton, rotation, ground_weights)

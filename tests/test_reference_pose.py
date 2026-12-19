@@ -37,7 +37,7 @@ def test_reconstructed_reference_matches_melman_geometry(kinematics):
     assert set(lengths) == set(RETARGETING_CONNECTIONS)
     assert lengths == pytest.approx(compute_reference_lengths(robot), abs=0.00016)
     cost = RetargetingCost(kinematics, robot, human)
-    assert cost.compute(standing, standing, compute_proximity_weights(standing, 0.0)) < 1e-6
+    assert cost.compute(standing, standing, compute_proximity_weights(standing, 0.0)[0]) < 1e-6
 
 
 def test_no_valid_skeletons():

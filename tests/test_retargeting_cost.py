@@ -24,7 +24,7 @@ def test_complete_graph_has_all_unique_pairs():
 def test_identical_skeletons_have_zero_cost(kinematics, cost):
     skeleton = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
 
-    assert cost.compute(skeleton, skeleton, compute_proximity_weights(skeleton, 2.0)) == pytest.approx(0.0)
+    assert cost.compute(skeleton, skeleton, compute_proximity_weights(skeleton, 2.0)[0]) == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize("c", [0.0, 2.0])
@@ -35,7 +35,7 @@ def test_wrist_displacement_affects_all_incident_edges(kinematics, cost, c):
     target = replace(robot, L_WRIST=robot.L_ELBOW + perpendicular)
 
     displacement = np.linalg.norm(target.L_WRIST - robot.L_WRIST)
-    weights = compute_proximity_weights(target, c)
+    weights, _ = compute_proximity_weights(target, c)
     expected = sum(
         weights[edge] * (displacement / cost.robot_reference_lengths[edge]) ** 2
         for edge in RETARGETING_CONNECTIONS if "L_WRIST" in edge
@@ -51,7 +51,7 @@ def test_vectorized_cost_matches_edge_sum_with_different_proportions(kinematics)
     cost = RetargetingCost(kinematics, reference, human, edges)
     target = map_robotq_to_skeleton(kinematics.model.qpos0 + 0.15, kinematics)
     robot = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
-    weights = compute_proximity_weights(target, 2.0, edges[::-1])
+    weights, _ = compute_proximity_weights(target, 2.0, edges[::-1])
 
     expected = 0.0
     for start, end in edges:
@@ -64,12 +64,118 @@ def test_vectorized_cost_matches_edge_sum_with_different_proportions(kinematics)
     assert cost.compute(robot, target, weights) == pytest.approx(expected, rel=1e-12)
 
 
+@pytest.mark.parametrize("offset, weight", [(0.0, 1.0), (0.1, 1.0), (0.1, 0.0)])
+def test_ground_cost_for_vertical_translation(kinematics, cost, offset, weight):
+    pose = melman_tpose(kinematics)
+    weights = np.full(len(cost._names), weight)
+    value = cost.ground_cost(pose, pose, np.eye(3), pose.PELVIS[2] + offset, weights)
+    assert value == pytest.approx(weights.sum() * (offset / cost.robot_reference_height) ** 2)
+
+
+def test_ground_cost_rotates_about_pelvis_and_normalizes_scale(kinematics):
+    robot = melman_tpose(kinematics)
+    human = Skeleton(**{f.name: 2 * getattr(robot, f.name) for f in fields(robot)})
+    cost = RetargetingCost(kinematics, robot, human, COMPLETE_CONNECTIONS)
+    weights = np.zeros(len(cost._names))
+    weights[cost._names.index("L_HEEL")] = 2.0
+    # A quarter turn about X maps local Y to world Z.
+    rotation = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
+    height = 0.35
+    heel_z = height + robot.L_HEEL[1] - robot.PELVIS[1]
+    expected = 2 * ((heel_z - robot.L_HEEL[2]) / cost.robot_reference_height) ** 2
+    assert cost.ground_cost(robot, human, rotation, height, weights) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("edges", [RETARGETING_CONNECTIONS, COMPLETE_CONNECTIONS], ids=["extended", "complete"])
+@pytest.mark.parametrize("angle", [0.0, 0.47])
+def test_ground_gradient_matches_central_differences(kinematics, edges, angle):
+    reference = melman_tpose(kinematics)
+    human = Skeleton(**{f.name: 2 * getattr(reference, f.name) for f in fields(reference)})
+    cost = RetargetingCost(kinematics, reference, human, edges)
+    q = kinematics.model.qpos0 + np.linspace(-0.4, 0.3, kinematics.model.nq)
+    height = 0.32
+    c, s = np.cos(angle), np.sin(angle)
+    rotation = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    weights = np.linspace(0.0, 1.0, len(cost._names))
+    robot = map_robotq_to_skeleton(q, kinematics)
+    body_weights = dict.fromkeys(edges, 0.0)
+    grad_q, grad_h = cost.gradient(robot, human, body_weights, world_skeleton=human, rotation=rotation, root_height=height, ground_weights=weights)
+
+    def objective(x):
+        candidate = map_robotq_to_skeleton(x[:-1], kinematics)
+        return cost.ground_cost(candidate, human, rotation, x[-1], weights)
+
+    x = np.r_[q, height]
+    step = 1e-6
+    numerical = np.array([(objective(x + d) - objective(x - d)) / (2 * step) for d in np.eye(x.size) * step])
+    np.testing.assert_allclose(np.r_[grad_q, grad_h], numerical, rtol=1e-5, atol=1e-7)
+
+
+@pytest.mark.parametrize("weight", [0.0, 2.0])
+def test_ground_gradient_pelvis_only_affects_root_height(kinematics, cost, weight):
+    pose = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
+    weights = np.zeros(len(cost._names))
+    weights[cost._names.index("PELVIS")] = weight
+    point_grad, grad_h = cost.ground_gradient(pose, pose, np.eye(3), pose.PELVIS[2] + 0.1, weights)
+    np.testing.assert_array_equal(point_grad, np.zeros((len(cost._names), 3)))
+    assert grad_h == pytest.approx(2 * weight * 0.1 / cost.robot_reference_height ** 2)
+
+
+def test_point_gradients_match_xyz_differences(kinematics, cost):
+    robot = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
+    human = melman_tpose(kinematics)
+    weights, ground = compute_proximity_weights(human, 1.0, cost.connections)
+    rotation = np.array([[1, 0, 0], [0, 0.8, -0.6], [0, 0.6, 0.8]])
+    direction_grad = cost.direction_gradient(robot, human, weights)
+    ground_grad, _ = cost.ground_gradient(robot, human, rotation, 0.34, ground)
+    assert direction_grad.shape == ground_grad.shape == (len(cost._names), 3)
+
+    def objectives(pose):
+        return np.array([cost.direction_cost(pose, human, weights), cost.ground_cost(pose, human, rotation, 0.34, ground)])
+
+    step = 1e-6
+    for i, name in enumerate(cost._names):
+        point = getattr(robot, name)
+        for axis, delta in enumerate(np.eye(3) * step):
+            plus = replace(robot, **{name: point + delta})
+            minus = replace(robot, **{name: point - delta})
+            numerical = (objectives(plus) - objectives(minus)) / (2 * step)
+            np.testing.assert_allclose([direction_grad[i, axis], ground_grad[i, axis]], numerical, rtol=1e-5, atol=1e-7)
+
+
+def test_combined_cost_gradient_matches_central_differences(kinematics):
+    reference = melman_tpose(kinematics)
+    cost = RetargetingCost(kinematics, reference, reference, COMPLETE_CONNECTIONS, ground_scale=2.5)
+    target = map_robotq_to_skeleton(kinematics.model.qpos0 + 0.1, kinematics)
+    rotation = np.array([[1, 0, 0], [0, 0.8, -0.6], [0, 0.6, 0.8]])
+    world = Skeleton(**{f.name: rotation @ getattr(target, f.name) + [0, 0, 0.1] for f in fields(target)})
+    weights, ground = compute_proximity_weights(world, 1.0, cost.connections)
+    assert len(weights) == 153 and ground.shape == (18,)
+    assert sum(weights.values()) + ground.sum() == pytest.approx(34)
+    options = dict(world_skeleton=world, rotation=rotation, ground_weights=ground)
+    q = np.linspace(-0.2, 0.3, kinematics.model.nq)
+    robot = map_robotq_to_skeleton(q, kinematics)
+    h = 0.34
+    expected = cost.direction_cost(robot, target, weights) + 2.5 * cost.ground_cost(robot, world, rotation, h, ground)
+    assert cost.compute(robot, target, weights, root_height=h, **options) == pytest.approx(expected)
+    grad_q, grad_h = cost.gradient(robot, target, weights, root_height=h, **options)
+
+    def objective(x):
+        candidate = map_robotq_to_skeleton(x[:-1], kinematics)
+        return cost.compute(candidate, target, weights, root_height=x[-1], **options)
+
+    x = np.r_[q, h]
+    step = 1e-6
+    numerical = [(objective(x + d) - objective(x - d)) / (2 * step) for d in np.eye(x.size) * step]
+    np.testing.assert_allclose(np.r_[grad_q, grad_h], numerical, rtol=1e-5, atol=1e-7)
+
+
 def test_public_gradient_returns_one_value_per_joint(kinematics, cost):
     q = kinematics.model.qpos0
     target = map_robotq_to_skeleton(q + 0.15, kinematics)
     robot = map_robotq_to_skeleton(q, kinematics)
 
-    gradient = cost.gradient(robot, target, compute_proximity_weights(target, 0.0))
+    gradient = cost.gradient(robot, target, compute_proximity_weights(target, 0.0)[0])
 
     assert isinstance(gradient, np.ndarray)
     assert gradient.shape == q.shape
@@ -89,7 +195,7 @@ def test_graph_gradient_matches_central_differences(kinematics, pose_scale, c, e
     q = q_reference + np.linspace(-pose_scale, pose_scale, q_reference.size)
     target = map_robotq_to_skeleton(q_reference + 0.15, kinematics)
     robot = map_robotq_to_skeleton(q, kinematics)
-    weights = compute_proximity_weights(target, c, edges)
+    weights, _ = compute_proximity_weights(target, c, edges)
     analytical = cost.gradient(robot, target, weights)
 
     def objective(configuration):

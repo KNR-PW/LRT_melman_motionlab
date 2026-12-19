@@ -143,6 +143,16 @@ def compute_reference_lengths(tpose: Skeleton, connections: tuple[tuple[str, str
     return reference_lengths
 
 
+def compute_reference_height(tpose: Skeleton) -> float:
+    z_feet = 0.25 * (tpose.L_HEEL[2] + tpose.R_HEEL[2] + tpose.L_TOE[2] + tpose.R_TOE[2])
+    height = tpose.PELVIS[2] - z_feet
+
+    if np.linalg.norm(height) <= 1e-8:
+        raise ValueError("Invalid reference height")
+
+    return height
+
+
 def estimate_human_tpose(skeletons: list[Skeleton]) -> Skeleton:
 
     if not skeletons:
