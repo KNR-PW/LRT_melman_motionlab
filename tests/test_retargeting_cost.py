@@ -44,6 +44,26 @@ def test_wrist_displacement_affects_all_incident_edges(kinematics, cost, c):
     assert cost.compute(robot, target, weights) == pytest.approx(expected)
 
 
+def test_vectorized_cost_matches_edge_sum_with_different_proportions(kinematics):
+    reference = melman_tpose(kinematics)
+    human = replace(reference, L_WRIST=reference.L_WRIST + np.array([0.05, 0.1, 0.0]))
+    edges = COMPLETE_CONNECTIONS
+    cost = RetargetingCost(kinematics, reference, human, edges)
+    target = map_robotq_to_skeleton(kinematics.model.qpos0 + 0.15, kinematics)
+    robot = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
+    weights = compute_proximity_weights(target, 2.0, edges[::-1])
+
+    expected = 0.0
+    for start, end in edges:
+        edge = (start, end)
+        robot_edge = (getattr(robot, end) - getattr(robot, start)) / cost.robot_reference_lengths[edge]
+        human_edge = (getattr(target, end) - getattr(target, start)) / cost.human_reference_lengths[edge]
+        diff = robot_edge - human_edge
+        expected += weights[edge] * np.dot(diff, diff)
+
+    assert cost.compute(robot, target, weights) == pytest.approx(expected, rel=1e-12)
+
+
 def test_public_gradient_returns_one_value_per_joint(kinematics, cost):
     q = kinematics.model.qpos0
     target = map_robotq_to_skeleton(q + 0.15, kinematics)

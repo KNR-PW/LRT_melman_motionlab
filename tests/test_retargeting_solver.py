@@ -7,7 +7,7 @@ import pytest
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
 from melman.pose.skeleton.skeleton import COMPLETE_CONNECTIONS, RETARGETING_CONNECTIONS
 from melman.retargeting.proximity_weights import compute_proximity_weights
-from melman.retargeting.retarget_sequence import RetargetSequence
+from melman.retargeting.retarget_sequence import RetargetSequence, map_mediapipe_sequence
 from melman.retargeting.retargeting_cost import RetargetingCost
 from melman.retargeting.retargeting_solver import (
     RetargetingSolver,
@@ -51,7 +51,7 @@ def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges):
     poses[1] = np.nan
     with patch("melman.retargeting.retarget_sequence.compute_proximity_weights", wraps=compute_proximity_weights) as weights:
         with patch.object(cost, "gradient", wraps=cost.gradient) as gradient, patch.object(cost, "compute", wraps=cost.compute) as compute:
-            result = sequence.solve(np.array([0, 40, 80]), poses)
+            result = sequence.solve(np.array([0, 40, 80]), map_mediapipe_sequence(poses))
     np.testing.assert_array_equal(result["valid"], [True, False, True])
     assert weights.call_count == compute.call_count == 2
     for frame, evaluation in zip(weights.call_args_list, compute.call_args_list):

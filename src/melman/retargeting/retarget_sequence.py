@@ -6,7 +6,8 @@ import numpy as np
 
 from melman.pose.pose_sequence import PoseSequence
 from melman.pose.processing.coordinates import transform_mediapipe_coordinates
-from melman.pose.processing.torso_frame import torso_rotation
+from melman.pose.processing.torso_frame import torso_rotation, transform_to_torso_frame
+from melman.pose.skeleton.exmr_mapping import load_exmr_sequence
 from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
 from melman.pose.skeleton.reference_pose import estimate_human_tpose
@@ -24,6 +25,13 @@ from melman.retargeting.retargeting_solver import (
 from melman.robot.melman_kinematics import MelmanKinematics
 
 
+def map_mediapipe_sequence(poses: np.ndarray) -> list[Skeleton]:
+    """Keep missing frames in place so the trajectory stays aligned with the video."""
+    world = transform_mediapipe_coordinates(poses).astype(np.float64)
+    world[~np.isfinite(world).all(axis=(1, 2))] = np.nan
+    return [map_mediapipe_to_skeleton(pose) for pose in world]
+
+
 class RetargetSequence:
 
     def __init__(self, solver: RetargetingSolver, max_base_speed: float = 2 * np.pi, proximity_c: float = 0.0):
@@ -38,7 +46,7 @@ class RetargetSequence:
     
 
     @staticmethod
-    def is_valid(skeleton: Skeleton, connections: tuple[tuple[str, str]] = RETARGETING_CONNECTIONS) -> bool:
+    def is_valid(skeleton: Skeleton, connections: tuple[tuple[str, str], ...] = RETARGETING_CONNECTIONS) -> bool:
         for start, end in connections:
             segment = getattr(skeleton, end) - getattr(skeleton, start)
             if not np.isfinite(segment).all():
@@ -47,7 +55,7 @@ class RetargetSequence:
         return True
     
 
-    def solve(self, timestamps_ms: np.ndarray, poses: np.ndarray) -> dict[str, np.ndarray]:
+    def solve(self, timestamps_ms: np.ndarray, skeletons: list[Skeleton]) -> dict[str, np.ndarray]:
         kin = self.solver.cost.kin
         model = kin.model
         connections = self.solver.cost.connections
@@ -55,8 +63,8 @@ class RetargetSequence:
         q = model.qpos0.copy()
         n = len(timestamps_ms)
 
-        if poses.shape != (n, 33, 3) or n == 0:
-            raise ValueError("Expected one MediaPipe pose per timestamp")
+        if len(skeletons) != n or n == 0:
+            raise ValueError("Expected one skeleton per timestamp")
         if not np.isfinite(timestamps_ms).all() or np.any(np.diff(timestamps_ms) <= 0):
             raise ValueError("Expected finite, increasing timestamps")
 
@@ -68,18 +76,11 @@ class RetargetSequence:
         valid = np.zeros(n, dtype=bool)
         cost = np.full(n, np.nan)
 
-        poses = transform_mediapipe_coordinates(poses)
-
-        for i, pose in enumerate(poses):
+        for i, human_skeleton in enumerate(skeletons):
             q_ref[i] = q
             if i:
                 base_position[i] = base_position[i - 1]
                 base_quat[i] = base_quat[i - 1]
-
-            if not np.isfinite(pose).all():
-                continue
-            pose = pose.astype(np.float64)
-            human_skeleton = map_mediapipe_to_skeleton(pose)
 
             if not self.is_valid(human_skeleton, connections):
                 continue
@@ -102,8 +103,7 @@ class RetargetSequence:
                 if np.dot(quat, base_quat[i - 1]) < 0:
                     quat *= -1
 
-            local_pose = (pose - human_skeleton.PELVIS) @ rotation
-            target = map_mediapipe_to_skeleton(local_pose)
+            target = transform_to_torso_frame(human_skeleton, rotation)
             weights = compute_proximity_weights(target, self.proximity_c, connections)
             candidate = self.solver.solve(q, target, weights)
 
@@ -135,41 +135,32 @@ class RetargetSequence:
         }
     
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate a reference joint trajectory from a video.")
-    parser.add_argument("video_path", type=Path)
+    parser = argparse.ArgumentParser(description="Generate a reference joint trajectory from MediaPipe or ExMR.")
+    parser.add_argument("input_path", type=Path, help="Video with extracted MediaPipe poses, or an ExMR results.npz file")
     parser.add_argument("--proximity-c", type=float, default=0.0, help="Proximity weighting coefficient in inverse metres (0 for uniform weights)")
     parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
     args = parser.parse_args()
     connections = COMPLETE_CONNECTIONS
 
-    if not args.video_path.is_file():
-        raise FileNotFoundError(args.video_path)
+    path = args.input_path
+    if not path.is_file():
+        raise FileNotFoundError(path)
 
-    pose_path = Path("data/poses") / f"{args.video_path.stem}.npz"
+    if path.suffix.lower() == ".npz":
+        timestamps, skeletons, _ = load_exmr_sequence(path)
+        name = path.parent.name if path.stem == "results" else path.stem.removesuffix("_results")
+        output_path = Path("data/trajectories/exmr") / f"{name or path.stem}.npz"
+    else:
+        pose_path = Path("data/poses") / f"{path.stem}.npz"
+        if not pose_path.is_file():
+            raise FileNotFoundError(f"Pose sequence not found: {pose_path}. Run extract_pose first.")
+        pose_sequence = PoseSequence.load(pose_path)
+        timestamps = pose_sequence.timestamps_ms
+        skeletons = map_mediapipe_sequence(pose_sequence.landmarks)
+        output_path = Path("data/trajectories") / f"{path.stem}.npz"
 
-    if not pose_path.is_file():
-        raise FileNotFoundError(f"Pose sequence not found: {pose_path}. Run extract_pose first.")
-
-    pose_sequence = PoseSequence.load(pose_path)
-
-    timestamps = pose_sequence.timestamps_ms
-    poses = pose_sequence.landmarks
-
-    transformed_poses = transform_mediapipe_coordinates(poses.copy())
-    human_skeletons = []
-
-    for pose in transformed_poses:
-        if not np.isfinite(pose).all():
-            continue
-
-        skeleton = map_mediapipe_to_skeleton(pose.astype(np.float64))
-
-        if not RetargetSequence.is_valid(skeleton, connections):
-            continue
-
-        human_skeletons.append(skeleton)
-
-    human_tpose = estimate_human_tpose(human_skeletons)
+    valid_skeletons = [s for s in skeletons if RetargetSequence.is_valid(s, connections)]
+    human_tpose = estimate_human_tpose(valid_skeletons)
 
     kinematics = MelmanKinematics(Path("assets/melman/melman_raw.xml"))
 
@@ -188,10 +179,10 @@ def main() -> None:
     solver = RetargetingSolver(params, cost)
 
     sequence = RetargetSequence(solver, proximity_c=args.proximity_c)
-    trajectory = sequence.solve(timestamps, poses)
+    trajectory = sequence.solve(timestamps, skeletons)
 
-    output_path = Path("data/trajectories") / f"{args.video_path.stem}.npz"
-
+    if output_path.resolve() == path.resolve():
+        raise ValueError("Trajectory output would overwrite the input file")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     np.savez_compressed(output_path, **trajectory)

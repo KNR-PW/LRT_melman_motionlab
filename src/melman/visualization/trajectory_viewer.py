@@ -119,9 +119,11 @@ class TrajectoryViewer:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Play the source video alongside Melman's trajectory.")
     parser.add_argument("video_path", type=Path, nargs="?", default=Path("data/examples/boxing.mp4"))
-    video_path = parser.parse_args().video_path
+    parser.add_argument("--trajectory", type=Path, help="Optional trajectory NPZ to play with the video")
+    args = parser.parse_args()
+    video_path = args.video_path
     model_path = Path("assets/melman/melman_raw.xml")
-    trajectory_path = Path("data/trajectories") / f"{video_path.stem}.npz"
+    trajectory_path = args.trajectory or Path("data/trajectories") / f"{video_path.stem}.npz"
     if not trajectory_path.is_file():
         raise FileNotFoundError(f"Missing {trajectory_path}. Run retarget_sequence first.")
 

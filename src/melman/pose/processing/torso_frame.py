@@ -1,3 +1,5 @@
+from dataclasses import fields
+
 import numpy as np
 
 from melman.pose.skeleton.skeleton import Skeleton
@@ -5,7 +7,7 @@ from melman.pose.skeleton.skeleton import Skeleton
 
 def torso_rotation(skeleton: Skeleton) -> np.ndarray | None:
     """Return world-space axes of a rigid torso, or None for a degenerate pose."""
-    up = skeleton.CHEST - skeleton.PELVIS
+    up = skeleton.CHEST.astype(np.float64) - skeleton.PELVIS
     shoulders = skeleton.L_SHOULDER - skeleton.R_SHOULDER
     hips = skeleton.L_HIP - skeleton.R_HIP
     lengths = np.linalg.norm([up, shoulders, hips], axis=1)
@@ -23,3 +25,11 @@ def torso_rotation(skeleton: Skeleton) -> np.ndarray | None:
     x = forward / length
     y = np.cross(z, x)
     return np.column_stack((x, y, z))
+
+
+def transform_to_torso_frame(skeleton: Skeleton, rotation: np.ndarray) -> Skeleton:
+    """Express world points relative to the pelvis in the selected torso frame."""
+    return Skeleton(**{
+        point.name: (getattr(skeleton, point.name) - skeleton.PELVIS) @ rotation
+        for point in fields(skeleton)
+    })

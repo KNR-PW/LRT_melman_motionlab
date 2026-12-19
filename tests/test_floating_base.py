@@ -2,7 +2,7 @@ import mujoco
 import numpy as np
 
 from melman.pose.processing.coordinates import transform_mediapipe_coordinates
-from melman.retargeting.retarget_sequence import RetargetSequence
+from melman.retargeting.retarget_sequence import RetargetSequence, map_mediapipe_sequence
 from melman.retargeting.retargeting_solver import RetargetingSolver, RetargetingSolverParams
 from melman.robot.floating_base import load_floating_model
 
@@ -33,7 +33,8 @@ def test_torso_rotation_keeps_pelvis_fixed_and_holds_missing_frame(kinematics, c
     raw = world @ transform_mediapipe_coordinates(np.eye(3)).T
     solver = RetargetingSolver(RetargetingSolverParams(1, 0.01), cost)
     sequence = RetargetSequence(solver)
-    result = sequence.solve(np.array([0, 500, 540]), raw)
+    skeletons = map_mediapipe_sequence(raw)
+    result = sequence.solve(np.array([0, 500, 540]), skeletons)
     np.testing.assert_array_equal(result["valid"], [True, True, False])
     for key in ("q_ref", "base_position", "base_quat"):
         np.testing.assert_array_equal(result[key][1], result[key][2])
@@ -46,6 +47,6 @@ def test_torso_rotation_keeps_pelvis_fixed_and_holds_missing_frame(kinematics, c
     pelvis = (data.body("Left_Hip").xpos + data.body("Right_Hip").xpos) / 2
     np.testing.assert_allclose(pelvis, [0, 0, 0.299935], atol=1e-8)
 
-    limited = sequence.solve(np.array([0, 50]), raw[:2])
+    limited = sequence.solve(np.array([0, 50]), skeletons[:2])
     angle = 2 * np.arccos(limited["base_quat"][1, 0])
     np.testing.assert_allclose(angle, sequence.max_base_speed * 0.05)

@@ -7,10 +7,10 @@ import numpy as np
 from melman.pose.estimators.base import IPoseEstimator
 from melman.pose.estimators.mediapipe_estimator import MediaPipeEstimator
 from melman.pose.estimators.mediapipe_params import MediaPipeParams
+from melman.pose.pose_sequence import PoseSequence
 from melman.pose.processing.coordinates import transform_mediapipe_coordinates
 from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
 from melman.visualization.skeleton_viewer import animate_skeleton
-from melman.pose.pose_sequence import PoseSequence
 
 
 def iter_frames(video_path: Path):
