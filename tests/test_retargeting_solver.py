@@ -15,15 +15,16 @@ from melman.retargeting.retargeting_solver import (
 )
 
 
-def test_solver_returns_height_for_final_pose(kinematics, cost):
+@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True)])
+def test_solver_returns_height_for_final_pose(kinematics, cost, contacts):
     q = kinematics.model.qpos0.copy()
     target = map_robotq_to_skeleton(q + 0.2, kinematics)
     world = type(target)(**{f.name: getattr(target, f.name) + [0, 0, 0.15] for f in fields(target)})
     weights, ground = compute_proximity_weights(world, 1.0, cost.connections)
     solver = RetargetingSolver(RetargetingSolverParams(5, 0.002), cost)
-    options = dict(world_skeleton=world, rotation=np.eye(3), ground_weights=ground)
+    options = dict(world_skeleton=world, rotation=np.eye(3), ground_weights=ground, foot_contact=np.array(contacts))
     initial = map_robotq_to_skeleton(q, kinematics)
-    h0 = cost.optimal_root_height(initial, world, np.eye(3), ground)
+    h0 = cost.optimal_root_height(initial, world, np.eye(3), ground, options["foot_contact"])
     before = cost.compute(initial, target, weights, root_height=h0, **options)
     result, h = solver.solve(q, target, weights, **options)
     np.testing.assert_array_equal(kinematics.data.qpos, result)
@@ -70,12 +71,14 @@ def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges):
     sequence = RetargetSequence(solver, proximity_c=2.0)
     missing = replace(reference, CHEST=np.full(3, np.nan))
     skeletons = [reference, missing, reference]
+    contacts = np.array([[True, False], [True, True], [False, True]])
     with patch("melman.retargeting.retarget_sequence.compute_proximity_weights", wraps=compute_proximity_weights) as weights:
         with patch.object(cost, "gradient", wraps=cost.gradient) as gradient, patch.object(cost, "compute", wraps=cost.compute) as compute:
-            result = sequence.solve(np.array([0, 40, 80]), skeletons)
+            result = sequence.solve(np.array([0, 40, 80]), skeletons, contacts)
     np.testing.assert_array_equal(result["valid"], [True, False, True])
     assert weights.call_count == compute.call_count == 2
-    for frame, evaluation in zip(weights.call_args_list, compute.call_args_list):
+    for frame, evaluation, contact in zip(weights.call_args_list, compute.call_args_list, contacts[[0, 2]]):
+        np.testing.assert_array_equal(evaluation.kwargs["foot_contact"], contact)
         world, c, connections = frame.args
         assert connections == edges
         assert set(evaluation.args[2]) == set(edges)
@@ -85,6 +88,15 @@ def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges):
         steps = [step for step in gradient.call_args_list if step.args[1] is target]
         assert steps and all(step.args[2] is evaluation.args[2] for step in steps)
         assert all(step.kwargs["ground_weights"] is evaluation.kwargs["ground_weights"] for step in steps)
+        assert all(step.kwargs["foot_contact"] is evaluation.kwargs["foot_contact"] for step in steps)
+
+
+@pytest.mark.parametrize("mask", [np.zeros((2, 1), dtype=bool), np.zeros((2, 2)), np.zeros((1, 2), dtype=bool)])
+def test_sequence_rejects_misaligned_contacts(kinematics, cost, mask):
+    pose = melman_tpose(kinematics)
+    sequence = RetargetSequence(RetargetingSolver(RetargetingSolverParams(1, 0.01), cost))
+    with pytest.raises(ValueError, match="foot_contact"):
+        sequence.solve(np.array([0, 40]), [pose, pose], mask)
 
 
 @pytest.mark.parametrize("c", [0.0, 2.0, 5.0])

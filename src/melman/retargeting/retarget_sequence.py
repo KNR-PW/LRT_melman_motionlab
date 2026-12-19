@@ -17,7 +17,7 @@ from melman.retargeting.proximity_weights import (
     compute_proximity_weights,
     graph_point_names,
 )
-from melman.retargeting.retargeting_cost import RetargetingCost
+from melman.retargeting.retargeting_cost import DEFAULT_CONTACT_SCALE, RetargetingCost
 from melman.retargeting.retargeting_solver import (
     RetargetingSolver,
     RetargetingSolverParams,
@@ -48,7 +48,7 @@ class RetargetSequence:
         return True
     
 
-    def solve(self, timestamps_ms: np.ndarray, skeletons: list[Skeleton]) -> dict[str, np.ndarray]:
+    def solve(self, timestamps_ms: np.ndarray, skeletons: list[Skeleton], foot_contact: np.ndarray | None = None) -> dict[str, np.ndarray]:
         kin = self.solver.cost.kin
         model = kin.model
         connections = self.solver.cost.connections
@@ -58,6 +58,10 @@ class RetargetSequence:
 
         if len(skeletons) != n or n == 0:
             raise ValueError("Expected one skeleton per timestamp")
+        if foot_contact is None:
+            foot_contact = np.zeros((n, 2), dtype=bool)
+        if foot_contact.shape != (n, 2) or foot_contact.dtype != np.bool_:
+            raise ValueError(f"Expected boolean foot_contact of shape ({n}, 2)")
         if not np.isfinite(timestamps_ms).all() or np.any(np.diff(timestamps_ms) <= 0):
             raise ValueError("Expected finite, increasing timestamps")
 
@@ -97,14 +101,15 @@ class RetargetSequence:
 
             target = transform_to_torso_frame(human_skeleton, rotation)
             weights, ground_weights = compute_proximity_weights(human_skeleton, self.proximity_c, connections)
-            candidate, root_height = self.solver.solve(q, target, weights, world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights)
+            contact = foot_contact[i]
+            candidate, root_height = self.solver.solve(q, target, weights, world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, foot_contact=contact)
 
             if not np.isfinite(candidate).all() or not np.isfinite(root_height):
                 continue
 
             robot_skeleton = map_robotq_to_skeleton(candidate, kin)
 
-            error = self.solver.cost.compute(robot_skeleton, target, weights, world_skeleton=human_skeleton, rotation=rotation, root_height=root_height, ground_weights=ground_weights)
+            error = self.solver.cost.compute(robot_skeleton, target, weights, world_skeleton=human_skeleton, rotation=rotation, root_height=root_height, ground_weights=ground_weights, foot_contact=contact)
 
             if np.isfinite(error):
                 q = candidate
@@ -130,6 +135,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a reference joint trajectory from global ExMR poses.")
     parser.add_argument("input_path", type=Path, help="ExMR results.npz file")
     parser.add_argument("--proximity-c", type=float, default=0.0, help="Proximity weighting coefficient in inverse metres (0 for uniform weights)")
+    parser.add_argument("--contact-scale", type=float, default=DEFAULT_CONTACT_SCALE, help="Full-sole contact penalty (0 disables it)")
     parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
     args = parser.parse_args()
     connections = COMPLETE_CONNECTIONS
@@ -142,7 +148,7 @@ def main() -> None:
         parser.error("Expected an ExMR results.npz file with global poses")
 
     try:
-        timestamps, skeletons, _ = load_exmr_sequence(path)
+        timestamps, skeletons, foot_contact = load_exmr_sequence(path)
     except KeyError as exc:
         parser.error(f"Expected ExMR results.npz with global poses: {exc}")
     name = path.parent.name if path.stem == "results" else path.stem.removesuffix("_results")
@@ -159,16 +165,17 @@ def main() -> None:
         compare_tposes(human_tpose, robot_tpose)
         return
 
-    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections)
+    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale)
     print(f"Body edges: {len(connections)}, ground edges: {len(graph_point_names(connections))}")
     print(f"Proximity coefficient: {args.proximity_c}")
+    print(f"Contact scale: {args.contact_scale}")
 
     params = RetargetingSolverParams(iterations=300, rate=0.01)
 
     solver = RetargetingSolver(params, cost)
 
     sequence = RetargetSequence(solver, proximity_c=args.proximity_c)
-    trajectory = sequence.solve(timestamps, skeletons)
+    trajectory = sequence.solve(timestamps, skeletons, foot_contact)
 
     if output_path.resolve() == path.resolve():
         raise ValueError("Trajectory output would overwrite the input file")

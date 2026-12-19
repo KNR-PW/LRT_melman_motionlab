@@ -4,6 +4,33 @@ from melman.pose.skeleton.skeleton import Skeleton
 from melman.robot.melman_kinematics import MelmanKinematics
 
 
+# Bottom face of the foot collision box in melman_raw.xml, in foot-local metres.
+_HEEL_LOCAL = np.array([-0.070, 0.0, -0.038])
+_TOE_LOCAL = np.array([0.064, 0.0, -0.038])
+_HALF_WIDTH = np.array([0.0, 0.036, 0.0])
+_SOLE_CORNERS = np.array([
+    _TOE_LOCAL + _HALF_WIDTH,
+    _TOE_LOCAL - _HALF_WIDTH,
+    _HEEL_LOCAL + _HALF_WIDTH,
+    _HEEL_LOCAL - _HALF_WIDTH,
+])
+
+
+def get_foot_contact_points(kinematics: MelmanKinematics) -> np.ndarray:
+    """Return (2, 4, 3) sole corners in the current FK frame, in metres.
+
+    Run forward kinematics first. Feet are left then right. Each foot stores
+    toe +Y, toe -Y, heel +Y, heel -Y in its local axis convention.
+    """
+    points = np.empty((2, 4, 3))
+    for i, name in enumerate(("Left_Foot", "Right_Foot")):
+        origin = kinematics.get_body_position(name)
+        rotation = kinematics.get_body_orientation(name).reshape(3, 3)
+        points[i] = _SOLE_CORNERS @ rotation.T + origin
+
+    return points
+
+
 def melman_tpose(kinematics: MelmanKinematics) -> Skeleton:
     """Return the FK reference with both arms horizontal, preserving the current pose."""
     q = kinematics.model.qpos0.copy()
@@ -37,10 +64,7 @@ def map_robotq_to_skeleton(q: np.ndarray, kinematics: MelmanKinematics) -> Skele
     def foot_points(name: str) -> tuple[np.ndarray, np.ndarray]:
         origin = kinematics.get_body_position(name)
         rotation = kinematics.get_body_orientation(name).reshape(3, 3)
-        heel_local = np.array([-0.070, 0.0, -0.038])
-        toe_local = np.array([0.064, 0.0, -0.038])
-
-        return origin + rotation @ heel_local, origin + rotation @ toe_local
+        return origin + rotation @ _HEEL_LOCAL, origin + rotation @ _TOE_LOCAL
 
     l_heel, l_toe = foot_points("Left_Foot")
     r_heel, r_toe = foot_points("Right_Foot")

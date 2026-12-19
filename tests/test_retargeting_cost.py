@@ -4,7 +4,7 @@ from dataclasses import fields, replace
 import numpy as np
 import pytest
 
-from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
+from melman.pose.skeleton.melman_mapping import get_foot_contact_points, map_robotq_to_skeleton, melman_tpose
 from melman.pose.skeleton.skeleton import (
     COMPLETE_CONNECTIONS,
     RETARGETING_CONNECTIONS,
@@ -143,20 +143,26 @@ def test_point_gradients_match_xyz_differences(kinematics, cost):
             np.testing.assert_allclose([direction_grad[i, axis], ground_grad[i, axis]], numerical, rtol=1e-5, atol=1e-7)
 
 
-def test_combined_cost_gradient_matches_central_differences(kinematics):
+@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("scale", [0.0, 7.5, 50.0])
+def test_combined_cost_gradient_matches_central_differences(kinematics, contacts, scale):
     reference = melman_tpose(kinematics)
-    cost = RetargetingCost(kinematics, reference, reference, COMPLETE_CONNECTIONS, ground_scale=2.5)
+    cost = RetargetingCost(kinematics, reference, reference, COMPLETE_CONNECTIONS, ground_scale=2.5, contact_scale=scale)
     target = map_robotq_to_skeleton(kinematics.model.qpos0 + 0.1, kinematics)
     rotation = np.array([[1, 0, 0], [0, 0.8, -0.6], [0, 0.6, 0.8]])
     world = Skeleton(**{f.name: rotation @ getattr(target, f.name) + [0, 0, 0.1] for f in fields(target)})
     weights, ground = compute_proximity_weights(world, 1.0, cost.connections)
     assert len(weights) == 153 and ground.shape == (18,)
     assert sum(weights.values()) + ground.sum() == pytest.approx(34)
-    options = dict(world_skeleton=world, rotation=rotation, ground_weights=ground)
+    mask = np.array(contacts)
+    options = dict(world_skeleton=world, rotation=rotation, ground_weights=ground, foot_contact=mask)
     q = np.linspace(-0.2, 0.3, kinematics.model.nq)
     robot = map_robotq_to_skeleton(q, kinematics)
     h = 0.34
     expected = cost.direction_cost(robot, target, weights) + 2.5 * cost.ground_cost(robot, world, rotation, h, ground)
+    corners = get_foot_contact_points(kinematics)
+    z = (corners - robot.PELVIS) @ rotation[2] + h
+    expected += scale * np.sum(z[mask] ** 2) / (4 * cost.robot_reference_height ** 2)
     assert cost.compute(robot, target, weights, root_height=h, **options) == pytest.approx(expected)
     grad_q, grad_h = cost.gradient(robot, target, weights, root_height=h, **options)
 
@@ -168,6 +174,51 @@ def test_combined_cost_gradient_matches_central_differences(kinematics):
     step = 1e-6
     numerical = [(objective(x + d) - objective(x - d)) / (2 * step) for d in np.eye(x.size) * step]
     np.testing.assert_allclose(np.r_[grad_q, grad_h], numerical, rtol=1e-5, atol=1e-7)
+
+    robot = map_robotq_to_skeleton(q, kinematics)
+    optimum = cost.optimal_root_height(robot, world, rotation, ground, mask)
+    _, derivative = cost.gradient(robot, target, weights, root_height=optimum, **options)
+    assert derivative == pytest.approx(0.0, abs=1e-10)
+    best = objective(np.r_[q, optimum])
+    for offset in (-0.01, 0.01):
+        assert best < objective(np.r_[q, optimum + offset])
+
+
+@pytest.mark.parametrize("scale", [-1.0, np.inf, np.nan])
+def test_invalid_contact_scale(kinematics, scale):
+    pose = melman_tpose(kinematics)
+    with pytest.raises(ValueError, match="contact_scale"):
+        RetargetingCost(kinematics, pose, pose, contact_scale=scale)
+
+
+def test_contact_only_height_places_neutral_soles_on_floor(kinematics):
+    pose = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
+    cost = RetargetingCost(kinematics, pose, pose, ground_scale=0.0)
+    ground = np.zeros(len(cost._names))
+    height = cost.optimal_root_height(pose, pose, np.eye(3), ground, np.ones(2, dtype=bool))
+    z = cost._contact_heights(get_foot_contact_points(kinematics), pose.PELVIS, np.eye(3), height)
+    np.testing.assert_allclose(z, 0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True)])
+def test_contact_gradient_matches_central_differences(cost, contacts):
+    points = np.random.default_rng(42).uniform(-0.1, 0.1, (2, 4, 3))
+    pelvis = np.array([0.0, 0.0, 0.3])
+    rotation = np.array([[0.8, 0, 0.6], [0, 1, 0], [-0.6, 0, 0.8]])
+    height = 0.25
+    mask = np.array(contacts)
+    heights = cost._contact_heights(points, pelvis, rotation, height)
+    point_grad, grad_h = cost.contact_gradient(heights, mask, rotation)
+    assert point_grad.shape == points.shape
+
+    def objective(x):
+        z = cost._contact_heights(x[:-1].reshape(points.shape), pelvis, rotation, x[-1])
+        return cost.contact_cost(z, mask)
+
+    x = np.r_[points.ravel(), height]
+    step = 1e-6
+    numerical = [(objective(x + d) - objective(x - d)) / (2 * step) for d in np.eye(x.size) * step]
+    np.testing.assert_allclose(np.r_[point_grad.ravel(), grad_h], numerical, rtol=1e-5, atol=1e-7)
 
 
 def test_public_gradient_returns_one_value_per_joint(kinematics, cost):
