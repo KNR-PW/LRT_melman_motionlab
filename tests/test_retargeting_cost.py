@@ -143,7 +143,7 @@ def test_point_gradients_match_xyz_differences(kinematics, cost):
             np.testing.assert_allclose([direction_grad[i, axis], ground_grad[i, axis]], numerical, rtol=1e-5, atol=1e-7)
 
 
-@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True), (0.35, 0.85)])
 @pytest.mark.parametrize("scale", [0.0, 7.5, 50.0])
 def test_combined_cost_gradient_matches_central_differences(kinematics, contacts, scale):
     reference = melman_tpose(kinematics)
@@ -155,14 +155,14 @@ def test_combined_cost_gradient_matches_central_differences(kinematics, contacts
     assert len(weights) == 153 and ground.shape == (18,)
     assert sum(weights.values()) + ground.sum() == pytest.approx(34)
     mask = np.array(contacts)
-    options = dict(world_skeleton=world, rotation=rotation, ground_weights=ground, foot_contact=mask)
+    options = dict(world_skeleton=world, rotation=rotation, ground_weights=ground, contact_weights=mask)
     q = np.linspace(-0.2, 0.3, kinematics.model.nq)
     robot = map_robotq_to_skeleton(q, kinematics)
     h = 0.34
     expected = cost.direction_cost(robot, target, weights) + 2.5 * cost.ground_cost(robot, world, rotation, h, ground)
     corners = get_foot_contact_points(kinematics)
     z = (corners - robot.PELVIS) @ rotation[2] + h
-    expected += scale * np.sum(z[mask] ** 2) / (4 * cost.robot_reference_height ** 2)
+    expected += scale * np.sum(mask[:, None] * z ** 2) / (4 * cost.robot_reference_height ** 2)
     assert cost.compute(robot, target, weights, root_height=h, **options) == pytest.approx(expected)
     grad_q, grad_h = cost.gradient(robot, target, weights, root_height=h, **options)
 
@@ -191,6 +191,12 @@ def test_invalid_contact_scale(kinematics, scale):
         RetargetingCost(kinematics, pose, pose, contact_scale=scale)
 
 
+@pytest.mark.parametrize("values", [[0.1], [0.1, 0.3, 0.5], [np.nan, 0], [0, np.inf], [-0.01, 1], [0, 1.01]])
+def test_invalid_contact_weights(cost, values):
+    with pytest.raises(ValueError, match="contact_weights"):
+        cost._has_contact(np.array(values))
+
+
 def test_contact_only_height_places_neutral_soles_on_floor(kinematics):
     pose = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
     cost = RetargetingCost(kinematics, pose, pose, ground_scale=0.0)
@@ -200,7 +206,7 @@ def test_contact_only_height_places_neutral_soles_on_floor(kinematics):
     np.testing.assert_allclose(z, 0.0, atol=1e-12)
 
 
-@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True), (0.35, 0.85)])
 def test_contact_gradient_matches_central_differences(cost, contacts):
     points = np.random.default_rng(42).uniform(-0.1, 0.1, (2, 4, 3))
     pelvis = np.array([0.0, 0.0, 0.3])

@@ -13,6 +13,7 @@ from melman.pose.skeleton.skeleton import (
     RETARGETING_CONNECTIONS,
     Skeleton,
 )
+from melman.retargeting.contact_weights import DEFAULT_CONTACT_SIGMA, compute_contact_weights
 from melman.retargeting.proximity_weights import (
     compute_proximity_weights,
     graph_point_names,
@@ -27,12 +28,15 @@ from melman.robot.melman_kinematics import MelmanKinematics
 
 class RetargetSequence:
 
-    def __init__(self, solver: RetargetingSolver, max_base_speed: float = 2 * np.pi, proximity_c: float = 0.0):
+    def __init__(self, solver: RetargetingSolver, max_base_speed: float = 2 * np.pi, proximity_c: float = 0.0, contact_sigma: float = DEFAULT_CONTACT_SIGMA):
         """Limit changes of the estimated torso orientation in radians per second."""
         if not np.isfinite(max_base_speed) or max_base_speed <= 0:
             raise ValueError("max_base_speed must be finite and positive")
         if not np.isfinite(proximity_c) or proximity_c < 0:
             raise ValueError("proximity_c must be finite and non-negative")
+        if not np.isfinite(contact_sigma) or contact_sigma < 0:
+            raise ValueError("contact_sigma must be finite and non-negative")
+        self.contact_sigma = contact_sigma
         self.proximity_c = proximity_c
         self.solver = solver
         self.max_base_speed = max_base_speed
@@ -62,6 +66,7 @@ class RetargetSequence:
             foot_contact = np.zeros((n, 2), dtype=bool)
         if foot_contact.shape != (n, 2) or foot_contact.dtype != np.bool_:
             raise ValueError(f"Expected boolean foot_contact of shape ({n}, 2)")
+        contact_weights = compute_contact_weights(foot_contact, self.contact_sigma)
         if not np.isfinite(timestamps_ms).all() or np.any(np.diff(timestamps_ms) <= 0):
             raise ValueError("Expected finite, increasing timestamps")
 
@@ -101,15 +106,15 @@ class RetargetSequence:
 
             target = transform_to_torso_frame(human_skeleton, rotation)
             weights, ground_weights = compute_proximity_weights(human_skeleton, self.proximity_c, connections)
-            contact = foot_contact[i]
-            candidate, root_height = self.solver.solve(q, target, weights, world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, foot_contact=contact)
+            contact = contact_weights[i]
+            candidate, root_height = self.solver.solve(q, target, weights, world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, contact_weights=contact)
 
             if not np.isfinite(candidate).all() or not np.isfinite(root_height):
                 continue
 
             robot_skeleton = map_robotq_to_skeleton(candidate, kin)
 
-            error = self.solver.cost.compute(robot_skeleton, target, weights, world_skeleton=human_skeleton, rotation=rotation, root_height=root_height, ground_weights=ground_weights, foot_contact=contact)
+            error = self.solver.cost.compute(robot_skeleton, target, weights, world_skeleton=human_skeleton, rotation=rotation, root_height=root_height, ground_weights=ground_weights, contact_weights=contact)
 
             if np.isfinite(error):
                 q = candidate
@@ -136,6 +141,8 @@ def main() -> None:
     parser.add_argument("input_path", type=Path, help="ExMR results.npz file")
     parser.add_argument("--proximity-c", type=float, default=0.0, help="Proximity weighting coefficient in inverse metres (0 for uniform weights)")
     parser.add_argument("--contact-scale", type=float, default=DEFAULT_CONTACT_SCALE, help="Full-sole contact penalty (0 disables it)")
+    parser.add_argument("--contact-sigma", type=float, default=DEFAULT_CONTACT_SIGMA, help="Gaussian contact smoothing in frames (0 disables smoothing)")
+    parser.add_argument("--output-dir", type=Path, default=Path("data/trajectories/exmr"), help="Directory for generated trajectories")
     parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
     args = parser.parse_args()
     connections = COMPLETE_CONNECTIONS
@@ -152,7 +159,7 @@ def main() -> None:
     except KeyError as exc:
         parser.error(f"Expected ExMR results.npz with global poses: {exc}")
     name = path.parent.name if path.stem == "results" else path.stem.removesuffix("_results")
-    output_path = Path("data/trajectories/exmr") / f"{name or path.stem}.npz"
+    output_path = args.output_dir / f"{name or path.stem}.npz"
 
     valid_skeletons = [s for s in skeletons if RetargetSequence.is_valid(s, connections)]
     human_tpose = estimate_human_tpose(valid_skeletons)
@@ -170,11 +177,12 @@ def main() -> None:
     print(f"Proximity coefficient: {args.proximity_c}")
     print(f"Contact scale: {args.contact_scale}")
 
+    print(f"Contact sigma: {args.contact_sigma} frames")
     params = RetargetingSolverParams(iterations=300, rate=0.01)
 
     solver = RetargetingSolver(params, cost)
 
-    sequence = RetargetSequence(solver, proximity_c=args.proximity_c)
+    sequence = RetargetSequence(solver, proximity_c=args.proximity_c, contact_sigma=args.contact_sigma)
     trajectory = sequence.solve(timestamps, skeletons, foot_contact)
 
     if output_path.resolve() == path.resolve():

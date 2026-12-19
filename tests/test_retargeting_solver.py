@@ -6,6 +6,7 @@ import pytest
 
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
 from melman.pose.skeleton.skeleton import COMPLETE_CONNECTIONS, RETARGETING_CONNECTIONS
+from melman.retargeting.contact_weights import compute_contact_weights
 from melman.retargeting.proximity_weights import compute_proximity_weights
 from melman.retargeting.retarget_sequence import RetargetSequence
 from melman.retargeting.retargeting_cost import RetargetingCost
@@ -15,16 +16,16 @@ from melman.retargeting.retargeting_solver import (
 )
 
 
-@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("contacts", [(False, False), (True, False), (False, True), (True, True), (0.35, 0.85)])
 def test_solver_returns_height_for_final_pose(kinematics, cost, contacts):
     q = kinematics.model.qpos0.copy()
     target = map_robotq_to_skeleton(q + 0.2, kinematics)
     world = type(target)(**{f.name: getattr(target, f.name) + [0, 0, 0.15] for f in fields(target)})
     weights, ground = compute_proximity_weights(world, 1.0, cost.connections)
     solver = RetargetingSolver(RetargetingSolverParams(5, 0.002), cost)
-    options = dict(world_skeleton=world, rotation=np.eye(3), ground_weights=ground, foot_contact=np.array(contacts))
+    options = dict(world_skeleton=world, rotation=np.eye(3), ground_weights=ground, contact_weights=np.array(contacts))
     initial = map_robotq_to_skeleton(q, kinematics)
-    h0 = cost.optimal_root_height(initial, world, np.eye(3), ground, options["foot_contact"])
+    h0 = cost.optimal_root_height(initial, world, np.eye(3), ground, options["contact_weights"])
     before = cost.compute(initial, target, weights, root_height=h0, **options)
     result, h = solver.solve(q, target, weights, **options)
     np.testing.assert_array_equal(kinematics.data.qpos, result)
@@ -63,12 +64,32 @@ def test_solve_recovers_reachable_pose_and_updates_kinematics(kinematics, cost):
     assert point_rmse(final_pose) < 0.002
 
 
+def test_contact_smoothing_preserves_bounds_and_independent_feet():
+    contacts = np.ones((24, 2), dtype=bool)
+    contacts[12:, 0] = False
+    raw = compute_contact_weights(contacts, sigma=0)
+    np.testing.assert_array_equal(raw, contacts)
+    assert raw.dtype == float
+    smoothed = compute_contact_weights(contacts, sigma=2)
+    assert np.all((smoothed >= 0) & (smoothed <= 1))
+    np.testing.assert_allclose(smoothed[:, 1], 1)
+    assert 0 < smoothed[12, 0] < 0.5 < smoothed[11, 0] < 1
+
+
+@pytest.mark.parametrize("sigma", [-1.0, np.nan, np.inf])
+def test_sequence_rejects_invalid_contact_sigma(cost, sigma):
+    solver = RetargetingSolver(RetargetingSolverParams(1, 0.01), cost)
+    with pytest.raises(ValueError, match="contact_sigma"):
+        RetargetSequence(solver, contact_sigma=sigma)
+
+
 @pytest.mark.parametrize("edges", [RETARGETING_CONNECTIONS, COMPLETE_CONNECTIONS], ids=["extended", "complete"])
-def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges):
+@pytest.mark.parametrize("sigma", [0.0, 0.75, 1.5])
+def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges, sigma):
     reference = melman_tpose(kinematics)
     cost = RetargetingCost(kinematics, reference, reference, edges)
     solver = RetargetingSolver(RetargetingSolverParams(3, 0.002), cost)
-    sequence = RetargetSequence(solver, proximity_c=2.0)
+    sequence = RetargetSequence(solver, proximity_c=2.0, contact_sigma=sigma)
     missing = replace(reference, CHEST=np.full(3, np.nan))
     skeletons = [reference, missing, reference]
     contacts = np.array([[True, False], [True, True], [False, True]])
@@ -77,8 +98,8 @@ def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges):
             result = sequence.solve(np.array([0, 40, 80]), skeletons, contacts)
     np.testing.assert_array_equal(result["valid"], [True, False, True])
     assert weights.call_count == compute.call_count == 2
-    for frame, evaluation, contact in zip(weights.call_args_list, compute.call_args_list, contacts[[0, 2]]):
-        np.testing.assert_array_equal(evaluation.kwargs["foot_contact"], contact)
+    for frame, evaluation, contact in zip(weights.call_args_list, compute.call_args_list, compute_contact_weights(contacts, sigma)[[0, 2]]):
+        np.testing.assert_array_equal(evaluation.kwargs["contact_weights"], contact)
         world, c, connections = frame.args
         assert connections == edges
         assert set(evaluation.args[2]) == set(edges)
@@ -88,7 +109,7 @@ def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges):
         steps = [step for step in gradient.call_args_list if step.args[1] is target]
         assert steps and all(step.args[2] is evaluation.args[2] for step in steps)
         assert all(step.kwargs["ground_weights"] is evaluation.kwargs["ground_weights"] for step in steps)
-        assert all(step.kwargs["foot_contact"] is evaluation.kwargs["foot_contact"] for step in steps)
+        assert all(step.kwargs["contact_weights"] is evaluation.kwargs["contact_weights"] for step in steps)
 
 
 @pytest.mark.parametrize("mask", [np.zeros((2, 1), dtype=bool), np.zeros((2, 2)), np.zeros((1, 2), dtype=bool)])
