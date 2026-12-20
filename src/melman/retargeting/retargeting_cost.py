@@ -9,7 +9,10 @@ from melman.pose.skeleton.reference_pose import (
 from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS, Skeleton
 from melman.retargeting.proximity_weights import graph_point_names
 from melman.robot.melman_kinematics import MelmanKinematics
-from melman.stability.static_stability import compute_center_of_mass, compute_margin_geometry
+from melman.stability.static_stability import (
+    compute_center_of_mass,
+    compute_margin_geometry,
+)
 
 DEFAULT_CONTACT_SCALE = 100.0
 DEFAULT_VELOCITY_SCALE = 0.001

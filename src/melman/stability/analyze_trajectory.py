@@ -8,12 +8,18 @@ import numpy as np
 
 from melman.pose.skeleton.exmr_mapping import load_exmr_sequence
 from melman.robot.floating_base import load_floating_model
-from melman.stability.dynamic_stability import DEFAULT_WINDOW_LENGTH, analyze_dynamic_stability
-from melman.stability.static_stability import (
-    DEFAULT_TOLERANCE, analyze_static_stability, compute_center_of_mass,
-    compute_foot_contact_points, compute_support_mask, evaluate_support,
+from melman.stability.dynamic_stability import (
+    DEFAULT_WINDOW_LENGTH,
+    analyze_dynamic_stability,
 )
-
+from melman.stability.static_stability import (
+    DEFAULT_TOLERANCE,
+    analyze_static_stability,
+    compute_center_of_mass,
+    compute_foot_contact_points,
+    compute_support_mask,
+    evaluate_support,
+)
 
 # Optional offline comparisons against ExMR. Playback always uses geometric support.
 SUPPORT_MODES = ("geometric", "expected", "combined")

@@ -6,7 +6,6 @@ from scipy.spatial import ConvexHull, QhullError
 
 from melman.pose.skeleton.melman_mapping import compute_foot_contact_points
 
-
 DEFAULT_TOLERANCE = 0.005
 
 

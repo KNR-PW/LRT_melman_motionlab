@@ -1,7 +1,9 @@
+from dataclasses import fields
+
 import mujoco
 import numpy as np
 
-from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
+from melman.pose.skeleton.skeleton import Skeleton
 from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton
 from melman.retargeting.proximity_weights import compute_proximity_weights
 from melman.retargeting.retarget_sequence import RetargetSequence
@@ -28,13 +30,16 @@ def test_floating_model_preserves_neutral_pose_and_joint_order(kinematics):
 
 def test_torso_rotation_uses_optimal_height_and_holds_missing_frame(kinematics, cost):
     # Synthetic landmarks with the lateral axis along Y and the spine along Z.
-    pose = np.random.default_rng(42).normal(size=(33, 3))
-    pose[[11, 12, 23, 24]] = [[0, 1, 2], [0, -1, 2], [0, 1, 0], [0, -1, 0]]
+    rng = np.random.default_rng(42)
+    points = {f.name: rng.normal(size=3) for f in fields(Skeleton)}
+    points.update(CHEST=np.array([0, 0, 2]), PELVIS=np.zeros(3), L_SHOULDER=np.array([0, 1, 2]),
+                  R_SHOULDER=np.array([0, -1, 2]), L_HIP=np.array([0, 1, 0]), R_HIP=np.array([0, -1, 0]))
     yaw = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
-    world = np.stack([pose, pose @ yaw.T, np.full_like(pose, np.nan)])
+    rotated = Skeleton(**{name: yaw @ point for name, point in points.items()})
+    missing = Skeleton(**{name: np.full(3, np.nan) for name in points})
     solver = RetargetingSolver(RetargetingSolverParams(1, 0.01), cost)
     sequence = RetargetSequence(solver)
-    skeletons = [map_mediapipe_to_skeleton(frame) for frame in world]
+    skeletons = [Skeleton(**points), rotated, missing]
     result = sequence.solve(np.array([0, 500, 540]), skeletons)
     np.testing.assert_array_equal(result["valid"], [True, True, False])
     for key in ("q_ref", "base_position", "base_quat"):

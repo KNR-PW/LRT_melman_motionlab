@@ -6,7 +6,11 @@ import numpy as np
 
 from melman.pose.processing.torso_frame import torso_rotation, transform_to_torso_frame
 from melman.pose.skeleton.exmr_mapping import load_exmr_sequence
-from melman.pose.skeleton.melman_mapping import get_foot_contact_points, map_robotq_to_skeleton, melman_tpose
+from melman.pose.skeleton.melman_mapping import (
+    get_foot_contact_points,
+    map_robotq_to_skeleton,
+    melman_tpose,
+)
 from melman.pose.skeleton.reference_pose import estimate_human_tpose
 from melman.pose.skeleton.skeleton import (
     COMPLETE_CONNECTIONS,
@@ -37,9 +41,11 @@ from melman.retargeting.retargeting_solver import (
     RetargetingSolver,
     RetargetingSolverParams,
 )
-from melman.retargeting.stability_weights import DEFAULT_STABILITY_ACCELERATION, compute_stability_weights
+from melman.retargeting.stability_weights import (
+    DEFAULT_STABILITY_ACCELERATION,
+    compute_stability_weights,
+)
 from melman.robot.melman_kinematics import MelmanKinematics
-
 
 LOCK_THRESHOLD = 0.8
 UNLOCK_THRESHOLD = 0.2
@@ -228,6 +234,7 @@ class RetargetSequence:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a reference joint trajectory from global ExMR poses.")
     parser.add_argument("input_path", type=Path, help="ExMR results.npz file")
+    parser.add_argument("--iterations", type=int, default=300, help="Gradient steps per frame")
     parser.add_argument("--proximity-c", type=float, default=0.0, help="Proximity weighting coefficient in inverse metres (0 for uniform weights)")
     parser.add_argument("--contact-scale", type=float, default=DEFAULT_CONTACT_SCALE, help="Full-sole contact penalty (0 disables it)")
     parser.add_argument("--velocity-scale", type=float, default=DEFAULT_VELOCITY_SCALE, help="Joint velocity penalty (0 disables it)")
@@ -283,7 +290,7 @@ def main() -> None:
     print(f"Root XY scale: {args.root_xy_scale}")
     print(f"Stability scale: {args.stability_scale}, margin: {args.stability_margin} m, acceleration: {args.stability_acceleration} m/s^2")
     print(f"Contact sigma: {args.contact_sigma} frames")
-    params = RetargetingSolverParams(iterations=300, rate=0.01)
+    params = RetargetingSolverParams(iterations=args.iterations, rate=0.01)
 
     solver = RetargetingSolver(params, cost)
 

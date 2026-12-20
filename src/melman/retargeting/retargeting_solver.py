@@ -2,10 +2,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from melman.pose.skeleton.melman_mapping import get_foot_contact_points, map_robotq_to_skeleton
+from melman.pose.skeleton.melman_mapping import (
+    get_foot_contact_points,
+    map_robotq_to_skeleton,
+)
 from melman.pose.skeleton.skeleton import Skeleton
 from melman.retargeting.retargeting_cost import RetargetingCost
-from melman.stability.static_stability import DEFAULT_TOLERANCE, compute_support_mask, compute_support_polygon
+from melman.stability.static_stability import (
+    DEFAULT_TOLERANCE,
+    compute_support_mask,
+    compute_support_polygon,
+)
 
 
 @dataclass(frozen=True)

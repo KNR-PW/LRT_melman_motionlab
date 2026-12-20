@@ -3,7 +3,6 @@
 import cv2 as cv
 import numpy as np
 
-
 INK = (25, 20, 16)
 TEXT = (244, 240, 233)
 MUTED = (175, 162, 146)
