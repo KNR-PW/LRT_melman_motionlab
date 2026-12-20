@@ -3,6 +3,7 @@ from dataclasses import fields, replace
 
 import numpy as np
 import pytest
+from scipy.optimize import minimize_scalar
 
 from melman.pose.skeleton.melman_mapping import get_foot_contact_points, map_robotq_to_skeleton, melman_tpose
 from melman.pose.skeleton.skeleton import (
@@ -91,7 +92,7 @@ def test_ground_cost_rotates_about_pelvis_and_normalizes_scale(kinematics):
 def test_ground_gradient_matches_central_differences(kinematics, edges, angle):
     reference = melman_tpose(kinematics)
     human = Skeleton(**{f.name: 2 * getattr(reference, f.name) for f in fields(reference)})
-    cost = RetargetingCost(kinematics, reference, human, edges)
+    cost = RetargetingCost(kinematics, reference, human, edges, penetration_scale=0.0)
     q = kinematics.model.qpos0 + np.linspace(-0.4, 0.3, kinematics.model.nq)
     height = 0.32
     c, s = np.cos(angle), np.sin(angle)
@@ -158,11 +159,13 @@ def test_combined_cost_gradient_matches_central_differences(kinematics, contacts
     options = dict(world_skeleton=world, rotation=rotation, ground_weights=ground, contact_weights=mask)
     q = np.linspace(-0.2, 0.3, kinematics.model.nq)
     robot = map_robotq_to_skeleton(q, kinematics)
-    h = 0.34
+    h = 0.22
     expected = cost.direction_cost(robot, target, weights) + 2.5 * cost.ground_cost(robot, world, rotation, h, ground)
     corners = get_foot_contact_points(kinematics)
     z = (corners - robot.PELVIS) @ rotation[2] + h
+    assert z.min() < 0 < z.max()
     expected += scale * np.sum(mask[:, None] * z ** 2) / (4 * cost.robot_reference_height ** 2)
+    expected += cost.penetration_scale * np.sum(z[z < 0] ** 2) / (4 * cost.robot_reference_height ** 2)
     assert cost.compute(robot, target, weights, root_height=h, **options) == pytest.approx(expected)
     grad_q, grad_h = cost.gradient(robot, target, weights, root_height=h, **options)
 
@@ -182,6 +185,62 @@ def test_combined_cost_gradient_matches_central_differences(kinematics, contacts
     best = objective(np.r_[q, optimum])
     for offset in (-0.01, 0.01):
         assert best < objective(np.r_[q, optimum + offset])
+
+
+@pytest.mark.parametrize("scale", [-1.0, np.inf, np.nan])
+def test_invalid_penetration_scale(kinematics, scale):
+    pose = melman_tpose(kinematics)
+    with pytest.raises(ValueError, match="penetration_scale"):
+        RetargetingCost(kinematics, pose, pose, penetration_scale=scale)
+
+
+@pytest.mark.parametrize("count", [0, 1, 5, 8])
+def test_only_negative_heights_contribute_to_penetration(cost, count):
+    z = np.full((2, 4), 0.1)
+    z[0, 0] = 0.0
+    z.flat[:count] = -0.02
+    h = cost.robot_reference_height
+    assert cost.penetration_cost(z) == pytest.approx(count * 0.02 ** 2 / (4 * h ** 2))
+    grad, grad_h = cost.penetration_gradient(z, np.eye(3))
+    np.testing.assert_array_equal(grad[z >= 0], 0)
+    np.testing.assert_allclose(grad[z < 0, 2], -0.02 / (2 * h ** 2))
+    assert grad_h == pytest.approx(-count * 0.02 / (2 * h ** 2))
+    assert cost.penetration_cost(np.zeros_like(z)) == 0
+
+
+@pytest.mark.parametrize("scale", [0.0, 100.0, 500.0])
+@pytest.mark.parametrize("contacts", [None, (0.0, 0.0), (0.25, 0.9)])
+def test_penetration_height_matches_scalar_minimum(kinematics, contacts, scale):
+    reference = melman_tpose(kinematics)
+    cost = RetargetingCost(kinematics, reference, reference, penetration_scale=scale)
+    mask = None if contacts is None else np.array(contacts)
+    pose = map_robotq_to_skeleton(np.linspace(-0.2, 0.3, kinematics.model.nq), kinematics)
+    rotation = np.array([[1, 0, 0], [0, 0.8, -0.6], [0, 0.6, 0.8]])
+    ground = np.linspace(0.1, 1, len(cost._names))
+    z = (get_foot_contact_points(kinematics) - pose.PELVIS) @ rotation[2]
+    for offset in (-0.4, -0.05, 0.35):
+        world = Skeleton(**{f.name: getattr(reference, f.name) + [0, 0, offset] for f in fields(reference)})
+
+        def objective(h):
+            value = cost.ground_cost(pose, world, rotation, h, ground)
+            if mask is not None:
+                value += cost.contact_scale * cost.contact_cost(z + h, mask)
+            return value + scale * sum(min(p + h, 0) ** 2 for p in z.flat) / (4 * cost.robot_reference_height ** 2)
+
+        result = minimize_scalar(objective, bounds=(-1, 2), method="bounded", options={"xatol": 1e-12})
+        assert result.success
+        height = cost.optimal_root_height(pose, world, rotation, ground, mask)
+        assert height == pytest.approx(result.x, abs=1e-7)
+
+
+def test_penetration_only_lifts_soles_without_contact(kinematics):
+    pose = map_robotq_to_skeleton(kinematics.model.qpos0, kinematics)
+    world = replace(pose, PELVIS=pose.PELVIS - [0, 0, 0.12])
+    cost = RetargetingCost(kinematics, pose, pose, ground_scale=0.0)
+    weights = np.zeros(len(cost._names))
+    weights[cost._names.index("PELVIS")] = 1.0
+    h = cost.optimal_root_height(pose, world, np.eye(3), weights)
+    assert h == pytest.approx(pose.PELVIS[2] - pose.L_HEEL[2])
 
 
 @pytest.mark.parametrize("scale", [-1.0, np.inf, np.nan])
@@ -225,6 +284,130 @@ def test_contact_gradient_matches_central_differences(cost, contacts):
     step = 1e-6
     numerical = [(objective(x + d) - objective(x - d)) / (2 * step) for d in np.eye(x.size) * step]
     np.testing.assert_allclose(np.r_[point_grad.ravel(), grad_h], numerical, rtol=1e-5, atol=1e-7)
+
+
+def test_default_rest_pose_is_neutral_and_level(kinematics, cost):
+    np.testing.assert_array_equal(cost.q_rest, kinematics.model.qpos0)
+    pose = map_robotq_to_skeleton(cost.q_rest, kinematics)
+    assert pose.L_WRIST[2] < pose.L_ELBOW[2] < pose.L_SHOULDER[2]
+    assert pose.R_WRIST[2] < pose.R_ELBOW[2] < pose.R_SHOULDER[2]
+    assert np.ptp(get_foot_contact_points(kinematics)[:, :, 2]) < 1e-10
+    assert cost.joint_cost(cost.q_rest) == 0
+    np.testing.assert_array_equal(cost.joint_gradient(cost.q_rest), 0)
+
+
+@pytest.mark.parametrize("scale", [0.0, 0.01, 0.5])
+def test_joint_regularization_without_history(kinematics, scale):
+    target = melman_tpose(kinematics)
+    rest = np.linspace(-0.2, 0.1, kinematics.model.nq)
+    cost = RetargetingCost(kinematics, target, target, joint_scale=scale, q_rest=rest)
+    delta = np.linspace(-0.3, 0.3, rest.size)
+    q = rest + delta
+    rest[:] = 0
+    robot = map_robotq_to_skeleton(q, kinematics)
+    weights, _ = compute_proximity_weights(target, 1.0, cost.connections)
+    expected = cost.direction_cost(robot, target, weights) + scale * (delta @ delta)
+    assert cost.compute(robot, target, weights, q=q) == pytest.approx(expected)
+    grad = cost.gradient(robot, target, weights, q=q)
+    np.testing.assert_allclose(grad - cost.gradient(robot, target, weights), 2 * scale * delta, atol=1e-12)
+
+
+@pytest.mark.parametrize("scale", [-0.01, np.inf, np.nan])
+def test_invalid_joint_scale(kinematics, scale):
+    target = melman_tpose(kinematics)
+    with pytest.raises(ValueError, match="joint_scale"):
+        RetargetingCost(kinematics, target, target, joint_scale=scale)
+
+
+@pytest.mark.parametrize("rest", [np.zeros(17), np.zeros((18, 1)), np.full(18, np.nan), np.full(18, 5.0)])
+def test_invalid_rest_pose(kinematics, rest):
+    target = melman_tpose(kinematics)
+    with pytest.raises(ValueError, match="q_rest"):
+        RetargetingCost(kinematics, target, target, q_rest=rest)
+
+
+@pytest.mark.parametrize("scale", [0.0, 0.001])
+def test_velocity_contribution_and_gradient(kinematics, scale):
+    target = melman_tpose(kinematics)
+    cost = RetargetingCost(kinematics, target, target, velocity_scale=scale)
+    weights, _ = compute_proximity_weights(target, 0.0, cost.connections)
+    q_prev = kinematics.model.qpos0.copy()
+    q = q_prev + np.linspace(-0.15, 0.15, q_prev.size)
+    dt = 0.04
+
+    def objective(x):
+        robot = map_robotq_to_skeleton(x, kinematics)
+        return cost.compute(robot, target, weights, q=x, q_prev=q_prev, dt=dt)
+
+    robot = map_robotq_to_skeleton(q, kinematics)
+    baseline = cost.compute(robot, target, weights, q=q)
+    assert objective(q) == pytest.approx(baseline + scale * np.sum(((q - q_prev) / dt) ** 2))
+    grad = cost.gradient(robot, target, weights, q=q, q_prev=q_prev, dt=dt)
+    step = 1e-6
+    numeric = [(objective(q + d) - objective(q - d)) / (2 * step) for d in np.eye(q.size) * step]
+    np.testing.assert_allclose(grad, numeric, rtol=1e-5, atol=1e-7)
+
+
+@pytest.mark.parametrize("dt", [0, -0.01, np.inf, np.nan])
+def test_invalid_velocity_interval(cost, dt):
+    q = cost.kin.model.qpos0
+    for function in (cost.velocity_cost, cost.velocity_gradient):
+        with pytest.raises(ValueError, match="dt"):
+            function(q, q, dt)
+
+
+@pytest.mark.parametrize("dt, dt_prev", [(0.04, 0.04), (0.08, 0.04), (0.03, 0.09)])
+def test_acceleration_for_quadratic_motion(cost, dt, dt_prev):
+    v = np.linspace(-1, 1, cost.kin.model.nq)
+    q_prev = np.zeros_like(v)
+    for a in (np.zeros_like(v), 3 * v):
+        q = v * dt + 0.5 * a * dt ** 2
+        older = -v * dt_prev + 0.5 * a * dt_prev ** 2
+        assert cost.acceleration_cost(q, q_prev, older, dt, dt_prev) == pytest.approx(a @ a)
+        np.testing.assert_allclose(cost.acceleration_gradient(q, q_prev, older, dt, dt_prev), 4 * a / (dt * (dt + dt_prev)), atol=1e-10)
+
+
+@pytest.mark.parametrize("scale", [0.0, 1e-6])
+@pytest.mark.parametrize("velocity_scale", [0.0, 0.001])
+def test_acceleration_contribution_and_gradient(kinematics, scale, velocity_scale):
+    reference = melman_tpose(kinematics)
+    cost = RetargetingCost(kinematics, reference, reference, velocity_scale=velocity_scale, acceleration_scale=scale)
+    weights, ground = compute_proximity_weights(reference, 1.0, cost.connections)
+    older = kinematics.model.qpos0.copy()
+    prev = older + np.linspace(-0.15, 0.15, older.size)
+    q = prev + 0.03
+    options = dict(world_skeleton=reference, rotation=np.eye(3), ground_weights=ground, root_height=0.4, contact_weights=np.array([0.3, 0.9]), q_prev=prev, dt=0.04)
+    history = dict(q_prev_prev=older, dt_prev=0.08)
+
+    def objective(x):
+        robot = map_robotq_to_skeleton(x, kinematics)
+        return cost.compute(robot, reference, weights, q=x, **options, **history)
+
+    robot = map_robotq_to_skeleton(q, kinematics)
+    baseline = cost.compute(robot, reference, weights, q=q, **options)
+    expected = cost.acceleration_cost(q, prev, older, 0.04, 0.08)
+    assert objective(q) == pytest.approx(baseline + scale * expected)
+    grad, height_grad = cost.gradient(robot, reference, weights, q=q, **options, **history)
+    assert height_grad == cost.gradient(robot, reference, weights, q=q, **options)[1]
+    step = 1e-6
+    numeric = [(objective(q + d) - objective(q - d)) / (2 * step) for d in np.eye(q.size) * step]
+    np.testing.assert_allclose(grad, numeric, rtol=1e-5, atol=1e-7)
+
+
+@pytest.mark.parametrize("bad", [0, -0.01, np.inf, np.nan])
+def test_invalid_acceleration_intervals(cost, bad):
+    q = cost.kin.model.qpos0
+    for function in (cost.acceleration_cost, cost.acceleration_gradient):
+        for intervals in ((bad, 0.04), (0.04, bad)):
+            with pytest.raises(ValueError, match="dt"):
+                function(q, q, q, *intervals)
+
+
+@pytest.mark.parametrize("scale", [-1.0, np.inf, np.nan])
+def test_invalid_acceleration_scale(kinematics, scale):
+    reference = melman_tpose(kinematics)
+    with pytest.raises(ValueError, match="acceleration_scale"):
+        RetargetingCost(kinematics, reference, reference, acceleration_scale=scale)
 
 
 def test_public_gradient_returns_one_value_per_joint(kinematics, cost):

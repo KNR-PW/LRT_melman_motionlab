@@ -27,7 +27,7 @@ def test_solver_returns_height_for_final_pose(kinematics, cost, contacts):
     initial = map_robotq_to_skeleton(q, kinematics)
     h0 = cost.optimal_root_height(initial, world, np.eye(3), ground, options["contact_weights"])
     before = cost.compute(initial, target, weights, root_height=h0, **options)
-    result, h = solver.solve(q, target, weights, **options)
+    result, h, _ = solver.solve(q, target, weights, **options)
     np.testing.assert_array_equal(kinematics.data.qpos, result)
     final = map_robotq_to_skeleton(result, kinematics)
     assert cost.compute(final, target, weights, root_height=h, **options) < before
@@ -49,7 +49,7 @@ def test_solve_recovers_reachable_pose_and_updates_kinematics(kinematics, cost):
     )
 
     weights, ground = compute_proximity_weights(target, 0.0)
-    result, _ = solver.solve(q_initial, target, weights, world_skeleton=target, rotation=np.eye(3), ground_weights=ground)
+    result, _, _ = solver.solve(q_initial, target, weights, world_skeleton=target, rotation=np.eye(3), ground_weights=ground)
 
     np.testing.assert_array_equal(q_initial, initial_snapshot)
     np.testing.assert_array_equal(kinematics.data.qpos, result)
@@ -98,8 +98,9 @@ def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges, s
             result = sequence.solve(np.array([0, 40, 80]), skeletons, contacts)
     np.testing.assert_array_equal(result["valid"], [True, False, True])
     assert weights.call_count == compute.call_count == 2
-    for frame, evaluation, contact in zip(weights.call_args_list, compute.call_args_list, compute_contact_weights(contacts, sigma)[[0, 2]]):
-        np.testing.assert_array_equal(evaluation.kwargs["contact_weights"], contact)
+    smoothed = compute_contact_weights(contacts, sigma)
+    for i, frame, evaluation in zip([0, 2], weights.call_args_list, compute.call_args_list):
+        np.testing.assert_array_equal(evaluation.kwargs["contact_weights"], smoothed[i])
         world, c, connections = frame.args
         assert connections == edges
         assert set(evaluation.args[2]) == set(edges)
@@ -110,6 +111,52 @@ def test_sequence_shares_one_set_of_weights_per_valid_frame(kinematics, edges, s
         assert steps and all(step.args[2] is evaluation.args[2] for step in steps)
         assert all(step.kwargs["ground_weights"] is evaluation.kwargs["ground_weights"] for step in steps)
         assert all(step.kwargs["contact_weights"] is evaluation.kwargs["contact_weights"] for step in steps)
+        np.testing.assert_array_equal(evaluation.kwargs["q"], result["q_ref"][i])
+        for call in [evaluation, *steps]:
+            if i == 0:
+                assert call.kwargs["q_prev"] is None and call.kwargs["dt"] is None
+            else:
+                np.testing.assert_array_equal(call.kwargs["q_prev"], result["q_ref"][0])
+                assert call.kwargs["dt"] == pytest.approx(0.08)
+
+
+def test_joint_regularization_reaches_solver_and_sequence_on_first_frame(kinematics):
+    reference = melman_tpose(kinematics)
+    rest = kinematics.model.qpos0.copy()
+    rest[-1] += 0.25
+    results = []
+    for scale in (0.0, 0.5):
+        cost = RetargetingCost(kinematics, reference, reference, joint_scale=scale, q_rest=rest)
+        solver = RetargetingSolver(RetargetingSolverParams(1, 0.01), cost)
+        with patch.object(cost, "joint_cost", wraps=cost.joint_cost) as penalty:
+            result = RetargetSequence(solver).solve(np.array([0]), [reference])
+        assert result["valid"][0]
+        assert penalty.call_count == int(scale > 0)
+        if scale:
+            np.testing.assert_array_equal(penalty.call_args.args[0], result["q_ref"][0])
+        results.append(result["q_ref"][0])
+    np.testing.assert_allclose(results[1] - results[0], 0.01 * (rest - kinematics.model.qpos0), atol=1e-12)
+
+
+def test_acceleration_history_skips_invalid_frames(kinematics, cost):
+    reference = melman_tpose(kinematics)
+    missing = replace(reference, CHEST=np.full(3, np.nan))
+    sequence = RetargetSequence(RetargetingSolver(RetargetingSolverParams(3, 0.002), cost))
+    frames = [missing, reference, missing, reference, reference, missing, reference]
+    with patch.object(cost, "gradient", wraps=cost.gradient) as gradient, patch.object(cost, "compute", wraps=cost.compute) as compute:
+        result = sequence.solve(np.array([0, 40, 80, 120, 160, 200, 230]), frames)
+    np.testing.assert_array_equal(result["valid"], [False, True, False, True, True, False, True])
+    assert len(compute.call_args_list) == 4
+    for evaluation, older, dt_prev, dt in zip(compute.call_args_list, [None, None, 1, 3], [None, None, 0.08, 0.04], [None, 0.08, 0.04, 0.07]):
+        steps = [step for step in gradient.call_args_list if step.args[1] is evaluation.args[1]]
+        assert steps
+        for call in [evaluation, *steps]:
+            assert call.kwargs["dt"] == dt
+            assert call.kwargs["dt_prev"] == dt_prev
+            if older is None:
+                assert call.kwargs["q_prev_prev"] is None
+            else:
+                np.testing.assert_array_equal(call.kwargs["q_prev_prev"], result["q_ref"][older])
 
 
 @pytest.mark.parametrize("mask", [np.zeros((2, 1), dtype=bool), np.zeros((2, 2)), np.zeros((1, 2), dtype=bool)])
@@ -131,7 +178,7 @@ def test_solve_enforces_joint_limits_from_out_of_bounds_start(kinematics, cost, 
     )
 
     weights, ground = compute_proximity_weights(target, c)
-    result, _ = solver.solve(q_initial, target, weights, world_skeleton=target, rotation=np.eye(3), ground_weights=ground)
+    result, _, _ = solver.solve(q_initial, target, weights, world_skeleton=target, rotation=np.eye(3), ground_weights=ground)
 
     assert np.isfinite(result).all()
     for joint_id in range(kinematics.model.njnt):
