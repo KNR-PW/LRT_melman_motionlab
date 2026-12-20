@@ -11,17 +11,44 @@ from melman.retargeting.proximity_weights import graph_point_names
 from melman.robot.melman_kinematics import MelmanKinematics
 
 DEFAULT_CONTACT_SCALE = 100.0
+DEFAULT_VELOCITY_SCALE = 0.001
+DEFAULT_ACCELERATION_SCALE = 1e-6
+DEFAULT_JOINT_SCALE = 0.01
 
 
 class RetargetingCost:
 
-    def __init__(self, kinematics: MelmanKinematics, robot_tpose: Skeleton, human_tpose: Skeleton, connections: tuple[tuple[str, str], ...] = RETARGETING_CONNECTIONS, ground_scale: float = 1.0, contact_scale: float = DEFAULT_CONTACT_SCALE):
+    def __init__(self, kinematics: MelmanKinematics, robot_tpose: Skeleton, human_tpose: Skeleton, 
+                 connections: tuple[tuple[str, str]] = RETARGETING_CONNECTIONS, ground_scale: float = 1.0, 
+                 contact_scale: float = DEFAULT_CONTACT_SCALE, velocity_scale: float = DEFAULT_VELOCITY_SCALE, 
+                 acceleration_scale: float = DEFAULT_ACCELERATION_SCALE, joint_scale: float = DEFAULT_JOINT_SCALE, 
+                 q_rest: np.ndarray | None = None):
+        
         if not np.isfinite(ground_scale) or ground_scale < 0:
             raise ValueError("ground_scale must be finite and non-negative")
         self.ground_scale = ground_scale
         if not np.isfinite(contact_scale) or contact_scale < 0:
             raise ValueError("contact_scale must be finite and non-negative")
         self.contact_scale = contact_scale
+        if not np.isfinite(velocity_scale) or velocity_scale < 0:
+            raise ValueError("velocity_scale must be finite and non-negative")
+        self.velocity_scale = velocity_scale
+        if not np.isfinite(acceleration_scale) or acceleration_scale < 0:
+            raise ValueError("acceleration_scale must be finite and non-negative")
+        self.acceleration_scale = acceleration_scale
+        if not np.isfinite(joint_scale) or joint_scale < 0:
+            raise ValueError("joint_scale must be finite and non-negative")
+        self.joint_scale = joint_scale
+
+        model = kinematics.model
+        self.q_rest = np.array(model.qpos0 if q_rest is None else q_rest, dtype=float, copy=True)
+        if self.q_rest.shape != (model.nq,) or not np.isfinite(self.q_rest).all():
+            raise ValueError("Expected one finite angle per joint in q_rest")
+        for i in range(model.njnt):
+            joint = model.joint(i)
+            lower, upper = joint.range
+            if joint.limited.item() and not lower <= self.q_rest[joint.qposadr.item()] <= upper:
+                raise ValueError(f"q_rest exceeds limits for {joint.name}")
         self.kin = kinematics
         self.connections = connections
         self.robot_reference_lengths = compute_reference_lengths(robot_tpose, self.connections)
@@ -51,9 +78,15 @@ class RetargetingCost:
         return robot_edges - human_edges, edge_weights
 
 
-    def compute(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None) -> float:
-        """Evaluate the current FK pose. Contact flags are ordered left, right."""
+    def compute(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None, q: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None) -> float:
+        """Pass q for joint regularization and dt in seconds since the last accepted pose."""
         value = self.direction_cost(robot_skeleton, human_skeleton, weights)
+        if q is not None and self.joint_scale > 0:
+            value += self.joint_scale * self.joint_cost(q)
+        if self._has_velocity(q, q_prev, dt):
+            value += self.velocity_scale * self.velocity_cost(q, q_prev, dt)
+        if self._has_acceleration(q, q_prev, q_prev_prev, dt, dt_prev):
+            value += self.acceleration_scale * self.acceleration_cost(q, q_prev, q_prev_prev, dt, dt_prev)
         if world_skeleton is None and rotation is None and root_height is None and ground_weights is None and contact_weights is None:
             return value
         value += self.ground_scale * self.ground_cost(robot_skeleton, world_skeleton, rotation, root_height, ground_weights)
@@ -163,7 +196,78 @@ class RetargetingCost:
         return point_grad, float(height_grad.sum())
 
 
-    def gradient(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None) -> np.ndarray | tuple[np.ndarray, float]:
+    def _joint_error(self, q: np.ndarray) -> np.ndarray:
+        if q.shape != self.q_rest.shape:
+            raise ValueError("Expected one angle per joint in q")
+        return q - self.q_rest
+
+
+    def joint_cost(self, q: np.ndarray) -> float:
+        error = self._joint_error(q)
+        return float(error @ error)
+
+
+    def joint_gradient(self, q: np.ndarray) -> np.ndarray:
+        return 2.0 * self._joint_error(q)
+
+
+    def _has_velocity(self, q: np.ndarray | None, q_prev: np.ndarray | None, dt: float | None) -> bool:
+        if q_prev is None and dt is None:
+            return False
+        if q is None or q_prev is None or dt is None:
+            raise ValueError("Velocity regularization requires q, q_prev and dt")
+        if q.shape != (self.kin.model.nq,) or q_prev.shape != q.shape:
+            raise ValueError("Expected one angle per joint in q and q_prev")
+        return self.velocity_scale > 0
+
+
+    def velocity_cost(self, q: np.ndarray, q_prev: np.ndarray, dt: float) -> float:
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
+
+        velocity = (q - q_prev) / dt
+
+        return float(velocity @ velocity)
+
+
+    def velocity_gradient(self, q: np.ndarray, q_prev: np.ndarray, dt: float) -> np.ndarray:
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
+
+        return 2.0 * (q - q_prev) / dt ** 2
+
+
+    def _has_acceleration(self, q: np.ndarray | None, q_prev: np.ndarray | None, q_prev_prev: np.ndarray | None, dt: float | None, dt_prev: float | None) -> bool:
+        if q_prev_prev is None and dt_prev is None:
+            return False
+        if q is None or q_prev is None or q_prev_prev is None or dt is None or dt_prev is None:
+            raise ValueError("Acceleration regularization requires three poses and two intervals")
+        if q_prev_prev.shape != q.shape:
+            raise ValueError("Expected one angle per joint in q_prev_prev")
+        return self.acceleration_scale > 0
+
+
+    @staticmethod
+    def _acceleration(q: np.ndarray, q_prev: np.ndarray, q_prev_prev: np.ndarray, dt: float, dt_prev: float) -> np.ndarray:
+        if not np.isfinite(dt) or dt <= 0 or not np.isfinite(dt_prev) or dt_prev <= 0:
+            raise ValueError("dt and dt_prev must be finite and positive")
+
+        velocity = (q - q_prev) / dt
+        velocity_prev = (q_prev - q_prev_prev) / dt_prev
+        return 2.0 * (velocity - velocity_prev) / (dt + dt_prev)
+
+
+    def acceleration_cost(self, q: np.ndarray, q_prev: np.ndarray, q_prev_prev: np.ndarray, dt: float, dt_prev: float) -> float:
+        acceleration = self._acceleration(q, q_prev, q_prev_prev, dt, dt_prev)
+        return float(acceleration @ acceleration)
+
+
+    def acceleration_gradient(self, q: np.ndarray, q_prev: np.ndarray, q_prev_prev: np.ndarray, dt: float, dt_prev: float) -> np.ndarray:
+        acceleration = self._acceleration(q, q_prev, q_prev_prev, dt, dt_prev)
+        return 4.0 * acceleration / (dt * (dt + dt_prev))
+
+
+    def gradient(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None, q: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None) -> np.ndarray | tuple[np.ndarray, float]:
         """Return joint derivatives and optionally the height derivative. FK must match robot_skeleton."""
         point_grad = self.direction_gradient(robot_skeleton, human_skeleton, weights)
         grad_h = None
@@ -188,6 +292,13 @@ class RetargetingCost:
         for name, body, derivative in zip(self._names, self._bodies, point_grad):
             jacobian = self.kin.compute_jacobian(body, getattr(robot_skeleton, name))
             grad_q += derivative @ jacobian
+
+        if q is not None and self.joint_scale > 0:
+            grad_q += self.joint_scale * self.joint_gradient(q)
+        if self._has_velocity(q, q_prev, dt):
+            grad_q += self.velocity_scale * self.velocity_gradient(q, q_prev, dt)
+        if self._has_acceleration(q, q_prev, q_prev_prev, dt, dt_prev):
+            grad_q += self.acceleration_scale * self.acceleration_gradient(q, q_prev, q_prev_prev, dt, dt_prev)
 
         if grad_h is not None:
             return grad_q, grad_h

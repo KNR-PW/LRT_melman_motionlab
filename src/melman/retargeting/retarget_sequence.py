@@ -13,12 +13,21 @@ from melman.pose.skeleton.skeleton import (
     RETARGETING_CONNECTIONS,
     Skeleton,
 )
-from melman.retargeting.contact_weights import DEFAULT_CONTACT_SIGMA, compute_contact_weights
+from melman.retargeting.contact_weights import (
+    DEFAULT_CONTACT_SIGMA,
+    compute_contact_weights,
+)
 from melman.retargeting.proximity_weights import (
     compute_proximity_weights,
     graph_point_names,
 )
-from melman.retargeting.retargeting_cost import DEFAULT_CONTACT_SCALE, RetargetingCost
+from melman.retargeting.retargeting_cost import (
+    DEFAULT_ACCELERATION_SCALE,
+    DEFAULT_CONTACT_SCALE,
+    DEFAULT_JOINT_SCALE,
+    DEFAULT_VELOCITY_SCALE,
+    RetargetingCost,
+)
 from melman.retargeting.retargeting_solver import (
     RetargetingSolver,
     RetargetingSolverParams,
@@ -58,6 +67,9 @@ class RetargetSequence:
         connections = self.solver.cost.connections
 
         q = model.qpos0.copy()
+        last_valid_ms = None
+        q_prev_prev = None
+        dt_prev = None
         n = len(timestamps_ms)
 
         if len(skeletons) != n or n == 0:
@@ -107,16 +119,21 @@ class RetargetSequence:
             target = transform_to_torso_frame(human_skeleton, rotation)
             weights, ground_weights = compute_proximity_weights(human_skeleton, self.proximity_c, connections)
             contact = contact_weights[i]
-            candidate, root_height = self.solver.solve(q, target, weights, world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, contact_weights=contact)
+            q_prev = q if last_valid_ms is not None else None
+            elapsed = (timestamps_ms[i] - last_valid_ms) / 1000.0 if last_valid_ms is not None else None
+            candidate, root_height = self.solver.solve(q, target, weights, world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, contact_weights=contact, q_prev=q_prev, dt=elapsed, q_prev_prev=q_prev_prev, dt_prev=dt_prev)
 
             if not np.isfinite(candidate).all() or not np.isfinite(root_height):
                 continue
 
             robot_skeleton = map_robotq_to_skeleton(candidate, kin)
 
-            error = self.solver.cost.compute(robot_skeleton, target, weights, world_skeleton=human_skeleton, rotation=rotation, root_height=root_height, ground_weights=ground_weights, contact_weights=contact)
+            error = self.solver.cost.compute(robot_skeleton, target, weights, world_skeleton=human_skeleton, rotation=rotation, root_height=root_height, ground_weights=ground_weights, contact_weights=contact, q=candidate, q_prev=q_prev, dt=elapsed, q_prev_prev=q_prev_prev, dt_prev=dt_prev)
 
             if np.isfinite(error):
+                q_prev_prev = q_prev
+                dt_prev = elapsed
+                last_valid_ms = timestamps_ms[i]
                 q = candidate
                 q_ref[i] = q
                 base_position[i] = np.array([0.0, 0.0, root_height]) - rotation @ robot_skeleton.PELVIS
@@ -141,6 +158,9 @@ def main() -> None:
     parser.add_argument("input_path", type=Path, help="ExMR results.npz file")
     parser.add_argument("--proximity-c", type=float, default=0.0, help="Proximity weighting coefficient in inverse metres (0 for uniform weights)")
     parser.add_argument("--contact-scale", type=float, default=DEFAULT_CONTACT_SCALE, help="Full-sole contact penalty (0 disables it)")
+    parser.add_argument("--velocity-scale", type=float, default=DEFAULT_VELOCITY_SCALE, help="Joint velocity penalty (0 disables it)")
+    parser.add_argument("--acceleration-scale", type=float, default=DEFAULT_ACCELERATION_SCALE, help="Joint acceleration penalty (0 disables it)")
+    parser.add_argument("--joint-scale", type=float, default=DEFAULT_JOINT_SCALE, help="Penalty for deviations from the rest pose (0 disables it)")
     parser.add_argument("--contact-sigma", type=float, default=DEFAULT_CONTACT_SIGMA, help="Gaussian contact smoothing in frames (0 disables smoothing)")
     parser.add_argument("--output-dir", type=Path, default=Path("data/trajectories/exmr"), help="Directory for generated trajectories")
     parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
@@ -172,10 +192,13 @@ def main() -> None:
         compare_tposes(human_tpose, robot_tpose)
         return
 
-    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale)
+    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale, velocity_scale=args.velocity_scale, acceleration_scale=args.acceleration_scale, joint_scale=args.joint_scale)
     print(f"Body edges: {len(connections)}, ground edges: {len(graph_point_names(connections))}")
     print(f"Proximity coefficient: {args.proximity_c}")
     print(f"Contact scale: {args.contact_scale}")
+    print(f"Velocity scale: {args.velocity_scale}")
+    print(f"Acceleration scale: {args.acceleration_scale}")
+    print(f"Joint scale: {args.joint_scale}")
 
     print(f"Contact sigma: {args.contact_sigma} frames")
     params = RetargetingSolverParams(iterations=300, rate=0.01)

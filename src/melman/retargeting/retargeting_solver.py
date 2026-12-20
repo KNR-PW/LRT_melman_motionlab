@@ -33,7 +33,7 @@ class RetargetingSolver:
         self.params = params
 
 
-    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton: Skeleton, rotation: np.ndarray, ground_weights: np.ndarray, contact_weights: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton: Skeleton, rotation: np.ndarray, ground_weights: np.ndarray, contact_weights: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None) -> tuple[np.ndarray, float]:
         """Optimize the local pose and return joint angles and world pelvis height."""
         kin = self.cost.kin
         q_min = np.full(kin.model.nq, -np.inf)
@@ -48,9 +48,8 @@ class RetargetingSolver:
 
         for _ in range(self.params.iterations):
             robot_skeleton = map_robotq_to_skeleton(q, kin)
-            # At the height minimum dJ/dh = 0, so only dJ/dq enters the update.
             height = self.cost.optimal_root_height(robot_skeleton, world_skeleton, rotation, ground_weights, contact_weights)
-            grad, _ = self.cost.gradient(robot_skeleton, human_skeleton, weights, world_skeleton=world_skeleton, rotation=rotation, root_height=height, ground_weights=ground_weights, contact_weights=contact_weights)
+            grad, _ = self.cost.gradient(robot_skeleton, human_skeleton, weights, world_skeleton=world_skeleton, rotation=rotation, root_height=height, ground_weights=ground_weights, contact_weights=contact_weights, q=q, q_prev=q_prev, dt=dt, q_prev_prev=q_prev_prev, dt_prev=dt_prev)
             q_next = np.clip(q - self.params.rate * grad, q_min, q_max)
 
             if np.linalg.norm(q_next - q) < 1e-6:
