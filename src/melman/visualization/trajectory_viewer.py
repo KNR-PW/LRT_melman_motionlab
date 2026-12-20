@@ -16,6 +16,8 @@ class TrajectoryViewer:
         self.renderer = renderer
 
         self.load_trajectory()
+        if self.base_position is not None:
+            self.renderer.frame_trajectory(self.base_position, self.base_quat)
 
         self.cap = cv.VideoCapture(str(video_path))
 

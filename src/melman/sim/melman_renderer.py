@@ -1,6 +1,7 @@
 from pathlib import Path
 import numpy as np
 import mujoco
+from scipy.spatial.transform import Rotation
 
 from melman.robot.floating_base import load_floating_model
 
@@ -64,6 +65,23 @@ class MelmanRenderer:
         self.camera.distance = 1.05
         self.camera.azimuth = 180.0
         self.camera.elevation = -8.0
+
+
+    def frame_trajectory(self, positions: np.ndarray, quaternions: np.ndarray) -> None:
+        """Keep a single front view covering the pelvis path, without following each step."""
+        self.set_camera()
+        data = mujoco.MjData(self.model)
+        mujoco.mj_kinematics(self.model, data)
+        # Hip centers are fixed relative to the free base, even when the legs move.
+        center = (data.body("Left_Hip").xpos + data.body("Right_Hip").xpos) / 2
+        local = data.body("base_link").xmat.reshape(3, 3).T @ (center - data.body("base_link").xpos)
+        pelvis = positions + Rotation.from_quat(quaternions, scalar_first=True).apply(local)
+        lower = pelvis[:, :2].min(axis=0)
+        upper = pelvis[:, :2].max(axis=0)
+        self.camera.lookat[:2] = (lower + upper) / 2
+        depth, lateral = (upper - lower) / 2
+        tan_half_fov = np.tan(np.deg2rad(self.model.vis.global_.fovy) / 2) * self.width / self.height
+        self.camera.distance += depth + lateral / tan_half_fov
 
 
     def close(self):

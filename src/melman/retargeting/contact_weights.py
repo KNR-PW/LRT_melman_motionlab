@@ -1,7 +1,6 @@
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-
 DEFAULT_CONTACT_SIGMA = 1.5
 
 

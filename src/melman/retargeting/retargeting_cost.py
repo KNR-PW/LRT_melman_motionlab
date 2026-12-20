@@ -14,6 +14,9 @@ DEFAULT_CONTACT_SCALE = 100.0
 DEFAULT_VELOCITY_SCALE = 0.001
 DEFAULT_ACCELERATION_SCALE = 1e-6
 DEFAULT_JOINT_SCALE = 0.01
+DEFAULT_PENETRATION_SCALE = 100.0
+DEFAULT_SLIDING_SCALE = 5.0
+DEFAULT_ROOT_XY_SCALE = 1.0
 
 
 class RetargetingCost:
@@ -22,7 +25,8 @@ class RetargetingCost:
                  connections: tuple[tuple[str, str]] = RETARGETING_CONNECTIONS, ground_scale: float = 1.0, 
                  contact_scale: float = DEFAULT_CONTACT_SCALE, velocity_scale: float = DEFAULT_VELOCITY_SCALE, 
                  acceleration_scale: float = DEFAULT_ACCELERATION_SCALE, joint_scale: float = DEFAULT_JOINT_SCALE, 
-                 q_rest: np.ndarray | None = None):
+                 q_rest: np.ndarray | None = None, penetration_scale: float = DEFAULT_PENETRATION_SCALE,
+                 sliding_scale: float = DEFAULT_SLIDING_SCALE, root_xy_scale: float = DEFAULT_ROOT_XY_SCALE):
         
         if not np.isfinite(ground_scale) or ground_scale < 0:
             raise ValueError("ground_scale must be finite and non-negative")
@@ -39,6 +43,15 @@ class RetargetingCost:
         if not np.isfinite(joint_scale) or joint_scale < 0:
             raise ValueError("joint_scale must be finite and non-negative")
         self.joint_scale = joint_scale
+        if not np.isfinite(penetration_scale) or penetration_scale < 0:
+            raise ValueError("penetration_scale must be finite and non-negative")
+        self.penetration_scale = penetration_scale
+        if not np.isfinite(sliding_scale) or sliding_scale < 0:
+            raise ValueError("sliding_scale must be finite and non-negative")
+        if not np.isfinite(root_xy_scale) or root_xy_scale <= 0:
+            raise ValueError("root_xy_scale must be finite and positive")
+        self.sliding_scale = sliding_scale
+        self.root_xy_scale = root_xy_scale
 
         model = kinematics.model
         self.q_rest = np.array(model.qpos0 if q_rest is None else q_rest, dtype=float, copy=True)
@@ -78,8 +91,8 @@ class RetargetingCost:
         return robot_edges - human_edges, edge_weights
 
 
-    def compute(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None, q: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None) -> float:
-        """Pass q for joint regularization and dt in seconds since the last accepted pose."""
+    def compute(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None, q: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None, foot_anchors: np.ndarray | None = None, sliding_weights: np.ndarray | None = None, root_xy_target: np.ndarray | None = None) -> float:
+        """Evaluate the current FK pose, minimizing over world XY when anchors are supplied."""
         value = self.direction_cost(robot_skeleton, human_skeleton, weights)
         if q is not None and self.joint_scale > 0:
             value += self.joint_scale * self.joint_cost(q)
@@ -90,9 +103,20 @@ class RetargetingCost:
         if world_skeleton is None and rotation is None and root_height is None and ground_weights is None and contact_weights is None:
             return value
         value += self.ground_scale * self.ground_cost(robot_skeleton, world_skeleton, rotation, root_height, ground_weights)
-        if self._has_contact(contact_weights):
-            heights = self._contact_heights(get_foot_contact_points(self.kin), robot_skeleton.PELVIS, rotation, root_height)
-            value += self.contact_scale * self.contact_cost(heights, contact_weights)
+        has_contact = self._has_contact(contact_weights)
+        sliding = self.sliding_scale > 0 and foot_anchors is not None
+        if has_contact or self.penetration_scale > 0 or sliding:
+            points = get_foot_contact_points(self.kin)
+            heights = self._contact_heights(points, robot_skeleton.PELVIS, rotation, root_height)
+            if sliding:
+                foot_xy = self._foot_xy(points, robot_skeleton.PELVIS, rotation)
+                root_xy = self.optimal_root_xy(foot_xy, foot_anchors, sliding_weights, root_xy_target)
+                value += self.sliding_scale * self.sliding_cost(foot_xy, root_xy, foot_anchors, sliding_weights)
+                value += self.root_xy_scale * self.root_xy_cost(root_xy, root_xy_target)
+            if has_contact:
+                value += self.contact_scale * self.contact_cost(heights, contact_weights)
+            if self.penetration_scale > 0:
+                value += self.penetration_scale * self.penetration_cost(heights)
         return value
 
 
@@ -124,21 +148,35 @@ class RetargetingCost:
 
 
     def optimal_root_height(self, robot_skeleton: Skeleton, world_skeleton: Skeleton, rotation: np.ndarray, ground_weights: np.ndarray, contact_weights: np.ndarray | None = None) -> float:
-        """Minimize ground and contact costs for the current FK pose and fixed rotation."""
+        """Minimize ground, contact and penetration costs at fixed pose and rotation."""
         errors = self._ground_errors(robot_skeleton, world_skeleton, rotation, 0.0, ground_weights)
         numerator = -self.ground_scale * self.robot_reference_height * (ground_weights @ errors)
         total = self.ground_scale * ground_weights.sum()
-        if self._has_contact(contact_weights):
-            # Each active foot contributes one weight divided equally among its four corners.
+        has_contact = self._has_contact(contact_weights)
+        if has_contact or self.penetration_scale > 0:
             heights = self._contact_heights(get_foot_contact_points(self.kin), robot_skeleton.PELVIS, rotation, 0.0)
+        if has_contact:
             numerator -= self.contact_scale * (contact_weights @ heights.mean(axis=1))
             total += self.contact_scale * contact_weights.sum()
         if total <= 0:
-            # With no height term the minimum is non-unique. Preserve the ground-only estimate.
+            # With only penetration active any height clearing both soles is optimal.
             if self.ground_scale == 0 and ground_weights.sum() > 0:
-                return float(-self.robot_reference_height * (ground_weights @ errors) / ground_weights.sum())
+                height = float(-self.robot_reference_height * (ground_weights @ errors) / ground_weights.sum())
+                return max(height, float(-heights.min())) if self.penetration_scale > 0 else height
             raise ValueError("Cannot determine root height without positive ground weights or active contact")
-        return float(numerator / total)
+
+        height = numerator / total
+        if self.penetration_scale > 0:
+            # Add the deepest corner first. Each update stays below its threshold,
+            # so all previously added corners remain active.
+            weight = self.penetration_scale / 4.0
+            for threshold in np.sort(-heights.ravel())[::-1]:
+                if height >= threshold:
+                    break
+                numerator += weight * threshold
+                total += weight
+                height = numerator / total
+        return float(height)
 
 
     def ground_cost(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, rotation: np.ndarray, root_height: float, ground_weights: np.ndarray) -> float:
@@ -194,6 +232,47 @@ class RetargetingCost:
         height_grad = contact_weights[:, None] * contact_heights / (2.0 * self.robot_reference_height ** 2)
         point_grad = height_grad[:, :, None] * rotation[2]
         return point_grad, float(height_grad.sum())
+
+
+    def penetration_cost(self, contact_heights: np.ndarray) -> float:
+        errors = np.minimum(contact_heights, 0.0) / self.robot_reference_height
+        return float(np.sum(np.mean(errors ** 2, axis=1)))
+
+
+    def penetration_gradient(self, contact_heights: np.ndarray, rotation: np.ndarray) -> tuple[np.ndarray, float]:
+        height_grad = np.minimum(contact_heights, 0.0) / (2.0 * self.robot_reference_height ** 2)
+        return height_grad[:, :, None] * rotation[2], float(height_grad.sum())
+
+
+    @staticmethod
+    def _foot_xy(contact_points: np.ndarray, pelvis: np.ndarray, rotation: np.ndarray) -> np.ndarray:
+        """Sole centers relative to the pelvis, in horizontal world axes."""
+        return (contact_points.mean(axis=1) - pelvis) @ rotation[:2].T
+
+
+    def optimal_root_xy(self, foot_xy: np.ndarray, foot_anchors: np.ndarray, sliding_weights: np.ndarray, root_xy_target: np.ndarray) -> np.ndarray:
+        """Minimize the sum of support drift and pelvis tracking costs."""
+        offsets = foot_anchors - foot_xy
+        numerator = self.sliding_scale * (sliding_weights @ offsets) + self.root_xy_scale * root_xy_target
+        return numerator / (self.sliding_scale * sliding_weights.sum() + self.root_xy_scale)
+
+
+    def sliding_cost(self, foot_xy: np.ndarray, root_xy: np.ndarray, foot_anchors: np.ndarray, sliding_weights: np.ndarray) -> float:
+        errors = (foot_xy + root_xy - foot_anchors) / self.robot_reference_height
+        return float(sliding_weights @ np.sum(errors ** 2, axis=1))
+
+
+    def root_xy_cost(self, root_xy: np.ndarray, root_xy_target: np.ndarray) -> float:
+        error = (root_xy - root_xy_target) / self.robot_reference_height
+        return float(error @ error)
+
+
+    def sliding_gradient(self, foot_xy: np.ndarray, root_xy: np.ndarray, foot_anchors: np.ndarray, sliding_weights: np.ndarray, rotation: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return local corner derivatives and the world XY translation derivative."""
+        errors = foot_xy + root_xy - foot_anchors
+        xy_grad = 2.0 * sliding_weights[:, None] * errors / self.robot_reference_height ** 2
+        center_grad = xy_grad @ rotation[:2]
+        return np.repeat(center_grad[:, None, :] / 4.0, 4, axis=1), xy_grad.sum(axis=0)
 
 
     def _joint_error(self, q: np.ndarray) -> np.ndarray:
@@ -267,8 +346,8 @@ class RetargetingCost:
         return 4.0 * acceleration / (dt * (dt + dt_prev))
 
 
-    def gradient(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None, q: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None) -> np.ndarray | tuple[np.ndarray, float]:
-        """Return joint derivatives and optionally the height derivative. FK must match robot_skeleton."""
+    def gradient(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None, q: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None, foot_anchors: np.ndarray | None = None, sliding_weights: np.ndarray | None = None, root_xy_target: np.ndarray | None = None) -> np.ndarray | tuple[np.ndarray, float]:
+        """Differentiate the XY-minimized cost. FK must match robot_skeleton."""
         point_grad = self.direction_gradient(robot_skeleton, human_skeleton, weights)
         grad_h = None
         if world_skeleton is not None or rotation is not None or root_height is not None or ground_weights is not None or contact_weights is not None:
@@ -277,17 +356,38 @@ class RetargetingCost:
             grad_h *= self.ground_scale
 
         grad_q = np.zeros(self.kin.model.nv)
-        if self._has_contact(contact_weights):
+        has_contact = self._has_contact(contact_weights)
+        sliding = self.sliding_scale > 0 and foot_anchors is not None
+        if grad_h is not None and (has_contact or self.penetration_scale > 0 or sliding):
             points = get_foot_contact_points(self.kin)
             heights = self._contact_heights(points, robot_skeleton.PELVIS, rotation, root_height)
-            corner_grad, contact_h = self.contact_gradient(heights, contact_weights, rotation)
-            grad_h += self.contact_scale * contact_h
+            corner_grad = np.zeros_like(points)
+            foot_grad_h = 0.0
+            if has_contact:
+                contact_grad, contact_h = self.contact_gradient(heights, contact_weights, rotation)
+                corner_grad += self.contact_scale * contact_grad
+                foot_grad_h += self.contact_scale * contact_h
+            if self.penetration_scale > 0:
+                penetration_grad, penetration_h = self.penetration_gradient(heights, rotation)
+                corner_grad += self.penetration_scale * penetration_grad
+                foot_grad_h += self.penetration_scale * penetration_h
+
+            if sliding:
+                foot_xy = self._foot_xy(points, robot_skeleton.PELVIS, rotation)
+                root_xy = self.optimal_root_xy(foot_xy, foot_anchors, sliding_weights, root_xy_target)
+                # At the XY minimum the total derivative with respect to translation is zero.
+                sliding_grad, sliding_xy = self.sliding_gradient(foot_xy, root_xy, foot_anchors, sliding_weights, rotation)
+                corner_grad += self.sliding_scale * sliding_grad
+                if self._pelvis_index is not None:
+                    point_grad[self._pelvis_index] -= self.sliding_scale * (sliding_xy @ rotation[:2])
+
+            grad_h += foot_grad_h
             if self._pelvis_index is not None:
-                point_grad[self._pelvis_index] -= self.contact_scale * contact_h * rotation[2]
+                point_grad[self._pelvis_index] -= foot_grad_h * rotation[2]
             for i, body in enumerate(("Left_Foot", "Right_Foot")):
-                if contact_weights[i]:
-                    for point, derivative in zip(points[i], corner_grad[i]):
-                        grad_q += self.contact_scale * (derivative @ self.kin.compute_jacobian(body, point))
+                for point, derivative in zip(points[i], corner_grad[i]):
+                    if derivative.any():
+                        grad_q += derivative @ self.kin.compute_jacobian(body, point)
 
         for name, body, derivative in zip(self._names, self._bodies, point_grad):
             jacobian = self.kin.compute_jacobian(body, getattr(robot_skeleton, name))

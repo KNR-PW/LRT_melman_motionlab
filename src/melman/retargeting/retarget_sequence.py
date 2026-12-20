@@ -6,7 +6,7 @@ import numpy as np
 
 from melman.pose.processing.torso_frame import torso_rotation, transform_to_torso_frame
 from melman.pose.skeleton.exmr_mapping import load_exmr_sequence
-from melman.pose.skeleton.melman_mapping import map_robotq_to_skeleton, melman_tpose
+from melman.pose.skeleton.melman_mapping import get_foot_contact_points, map_robotq_to_skeleton, melman_tpose
 from melman.pose.skeleton.reference_pose import estimate_human_tpose
 from melman.pose.skeleton.skeleton import (
     COMPLETE_CONNECTIONS,
@@ -25,6 +25,9 @@ from melman.retargeting.retargeting_cost import (
     DEFAULT_ACCELERATION_SCALE,
     DEFAULT_CONTACT_SCALE,
     DEFAULT_JOINT_SCALE,
+    DEFAULT_PENETRATION_SCALE,
+    DEFAULT_ROOT_XY_SCALE,
+    DEFAULT_SLIDING_SCALE,
     DEFAULT_VELOCITY_SCALE,
     RetargetingCost,
 )
@@ -33,6 +36,10 @@ from melman.retargeting.retargeting_solver import (
     RetargetingSolverParams,
 )
 from melman.robot.melman_kinematics import MelmanKinematics
+
+
+LOCK_THRESHOLD = 0.8
+UNLOCK_THRESHOLD = 0.2
 
 
 class RetargetSequence:
@@ -62,6 +69,7 @@ class RetargetSequence:
     
 
     def solve(self, timestamps_ms: np.ndarray, skeletons: list[Skeleton], foot_contact: np.ndarray | None = None) -> dict[str, np.ndarray]:
+        """Track world pelvis XY from ExMR and stance anchors when contact data is supplied."""
         kin = self.solver.cost.kin
         model = kin.model
         connections = self.solver.cost.connections
@@ -74,6 +82,7 @@ class RetargetSequence:
 
         if len(skeletons) != n or n == 0:
             raise ValueError("Expected one skeleton per timestamp")
+        track_xy = self.solver.cost.sliding_scale > 0 and foot_contact is not None
         if foot_contact is None:
             foot_contact = np.zeros((n, 2), dtype=bool)
         if foot_contact.shape != (n, 2) or foot_contact.dtype != np.bool_:
@@ -89,7 +98,16 @@ class RetargetSequence:
         valid = np.zeros(n, dtype=bool)
         cost = np.full(n, np.nan)
 
+        anchors = np.zeros((2, 2))
+        locked = np.zeros(2, dtype=bool)
+        root_xy = np.zeros(2)
+        previous_pelvis_xy = None
+        scale = self.solver.cost.robot_reference_height / self.solver.cost.human_reference_height
+
         for i, human_skeleton in enumerate(skeletons):
+            contact = contact_weights[i]
+            # Release even across a missing pose. Only accepted frames can start a lock.
+            locked &= contact > UNLOCK_THRESHOLD
             q_ref[i] = q
             if i:
                 base_position[i] = base_position[i - 1]
@@ -118,25 +136,41 @@ class RetargetSequence:
 
             target = transform_to_torso_frame(human_skeleton, rotation)
             weights, ground_weights = compute_proximity_weights(human_skeleton, self.proximity_c, connections)
-            contact = contact_weights[i]
+            sliding = {}
+            if track_xy:
+                target_xy = root_xy.copy()
+                if previous_pelvis_xy is not None:
+                    target_xy += scale * (human_skeleton.PELVIS[:2] - previous_pelvis_xy)
+                sliding = dict(foot_anchors=anchors.copy(), sliding_weights=contact * locked, root_xy_target=target_xy)
+
             q_prev = q if last_valid_ms is not None else None
             elapsed = (timestamps_ms[i] - last_valid_ms) / 1000.0 if last_valid_ms is not None else None
-            candidate, root_height = self.solver.solve(q, target, weights, world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, contact_weights=contact, q_prev=q_prev, dt=elapsed, q_prev_prev=q_prev_prev, dt_prev=dt_prev)
+            frame = dict(world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, contact_weights=contact, q_prev=q_prev, dt=elapsed, q_prev_prev=q_prev_prev, dt_prev=dt_prev, **sliding)
+            candidate, root_height, candidate_xy = self.solver.solve(q, target, weights, **frame)
 
-            if not np.isfinite(candidate).all() or not np.isfinite(root_height):
+            if not np.isfinite(candidate).all() or not np.isfinite(root_height) or not np.isfinite(candidate_xy).all():
                 continue
 
             robot_skeleton = map_robotq_to_skeleton(candidate, kin)
 
-            error = self.solver.cost.compute(robot_skeleton, target, weights, world_skeleton=human_skeleton, rotation=rotation, root_height=root_height, ground_weights=ground_weights, contact_weights=contact, q=candidate, q_prev=q_prev, dt=elapsed, q_prev_prev=q_prev_prev, dt_prev=dt_prev)
+            error = self.solver.cost.compute(robot_skeleton, target, weights, root_height=root_height, q=candidate, **frame)
 
             if np.isfinite(error):
+                root_xy = candidate_xy
+                if track_xy:
+                    new_contact = ~locked & (contact >= LOCK_THRESHOLD)
+                    if new_contact.any():
+                        foot_xy = self.solver.cost._foot_xy(get_foot_contact_points(kin), robot_skeleton.PELVIS, rotation)
+                        anchors[new_contact] = foot_xy[new_contact] + root_xy
+                        locked |= new_contact
+                    previous_pelvis_xy = human_skeleton.PELVIS[:2].copy()
+
                 q_prev_prev = q_prev
                 dt_prev = elapsed
                 last_valid_ms = timestamps_ms[i]
                 q = candidate
                 q_ref[i] = q
-                base_position[i] = np.array([0.0, 0.0, root_height]) - rotation @ robot_skeleton.PELVIS
+                base_position[i] = np.array([*root_xy, root_height]) - rotation @ robot_skeleton.PELVIS
                 base_quat[i] = quat
                 cost[i] = error
                 valid[i] = True
@@ -161,6 +195,9 @@ def main() -> None:
     parser.add_argument("--velocity-scale", type=float, default=DEFAULT_VELOCITY_SCALE, help="Joint velocity penalty (0 disables it)")
     parser.add_argument("--acceleration-scale", type=float, default=DEFAULT_ACCELERATION_SCALE, help="Joint acceleration penalty (0 disables it)")
     parser.add_argument("--joint-scale", type=float, default=DEFAULT_JOINT_SCALE, help="Penalty for deviations from the rest pose (0 disables it)")
+    parser.add_argument("--penetration-scale", type=float, default=DEFAULT_PENETRATION_SCALE, help="Ground penetration penalty (0 disables it)")
+    parser.add_argument("--sliding-scale", type=float, default=DEFAULT_SLIDING_SCALE, help="Support foot XY penalty (0 fixes pelvis XY at the origin)")
+    parser.add_argument("--root-xy-scale", type=float, default=DEFAULT_ROOT_XY_SCALE, help="Weight for tracking ExMR pelvis displacement")
     parser.add_argument("--contact-sigma", type=float, default=DEFAULT_CONTACT_SIGMA, help="Gaussian contact smoothing in frames (0 disables smoothing)")
     parser.add_argument("--output-dir", type=Path, default=Path("data/trajectories/exmr"), help="Directory for generated trajectories")
     parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
@@ -192,14 +229,17 @@ def main() -> None:
         compare_tposes(human_tpose, robot_tpose)
         return
 
-    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale, velocity_scale=args.velocity_scale, acceleration_scale=args.acceleration_scale, joint_scale=args.joint_scale)
+    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale, velocity_scale=args.velocity_scale, acceleration_scale=args.acceleration_scale, joint_scale=args.joint_scale, penetration_scale=args.penetration_scale, sliding_scale=args.sliding_scale, root_xy_scale=args.root_xy_scale)
     print(f"Body edges: {len(connections)}, ground edges: {len(graph_point_names(connections))}")
     print(f"Proximity coefficient: {args.proximity_c}")
     print(f"Contact scale: {args.contact_scale}")
     print(f"Velocity scale: {args.velocity_scale}")
     print(f"Acceleration scale: {args.acceleration_scale}")
     print(f"Joint scale: {args.joint_scale}")
+    print(f"Penetration scale: {args.penetration_scale}")
 
+    print(f"Sliding scale: {args.sliding_scale}")
+    print(f"Root XY scale: {args.root_xy_scale}")
     print(f"Contact sigma: {args.contact_sigma} frames")
     params = RetargetingSolverParams(iterations=300, rate=0.01)
 
