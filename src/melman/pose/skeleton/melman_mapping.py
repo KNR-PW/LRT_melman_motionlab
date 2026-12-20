@@ -1,3 +1,4 @@
+import mujoco
 import numpy as np
 
 from melman.pose.skeleton.skeleton import Skeleton
@@ -8,7 +9,7 @@ from melman.robot.melman_kinematics import MelmanKinematics
 _HEEL_LOCAL = np.array([-0.070, 0.0, -0.038])
 _TOE_LOCAL = np.array([0.064, 0.0, -0.038])
 _HALF_WIDTH = np.array([0.0, 0.036, 0.0])
-_SOLE_CORNERS = np.array([
+SOLE_CORNERS = np.array([
     _TOE_LOCAL + _HALF_WIDTH,
     _TOE_LOCAL - _HALF_WIDTH,
     _HEEL_LOCAL + _HALF_WIDTH,
@@ -22,12 +23,15 @@ def get_foot_contact_points(kinematics: MelmanKinematics) -> np.ndarray:
     Run forward kinematics first. Feet are left then right. Each foot stores
     toe +Y, toe -Y, heel +Y, heel -Y in its local axis convention.
     """
+    return compute_foot_contact_points(kinematics.data)
+
+
+def compute_foot_contact_points(data: mujoco.MjData) -> np.ndarray:
+    """Transform both soles to the current MuJoCo world frame after FK."""
     points = np.empty((2, 4, 3))
     for i, name in enumerate(("Left_Foot", "Right_Foot")):
-        origin = kinematics.get_body_position(name)
-        rotation = kinematics.get_body_orientation(name).reshape(3, 3)
-        points[i] = _SOLE_CORNERS @ rotation.T + origin
-
+        body = data.body(name)
+        points[i] = SOLE_CORNERS @ body.xmat.reshape(3, 3).T + body.xpos
     return points
 
 

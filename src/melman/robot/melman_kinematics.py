@@ -54,6 +54,13 @@ class MelmanKinematics:
         return self.data.joint(name).xanchor.copy()
 
 
+    def compute_com_jacobian(self) -> np.ndarray:
+        """Jacobian of the whole robot CoM in the current FK frame."""
+        jacobian = np.empty((3, self.model.nv))
+        mujoco.mj_jacSubtreeCom(self.model, self.data, jacobian, self.model.body("base_link").id)
+        return jacobian
+
+
     def compute_jacobian(self, body_name: str, position: np.ndarray) -> np.ndarray:
         body_id = self.model.body(body_name).id
 
