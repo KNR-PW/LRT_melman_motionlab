@@ -44,6 +44,9 @@ def map_exmr_to_skeleton(joints: np.ndarray, indices: dict[str, int]) -> Skeleto
 def load_exmr_sequence(path: Path) -> tuple[np.ndarray, list[Skeleton], np.ndarray]:
     """Return timestamps in ms, global Z-up skeletons and left/right foot contacts."""
     with np.load(path, allow_pickle=False) as data:
+        missing = {"joints_global", "joint_names", "foot_contact", "fps"} - set(data.files)
+        if missing:
+            raise ValueError(f"Missing ExMR arrays: {', '.join(sorted(missing))}")
         joints = data["joints_global"]
         joint_names = data["joint_names"]
         foot_contact = data["foot_contact"]
@@ -57,9 +60,11 @@ def load_exmr_sequence(path: Path) -> tuple[np.ndarray, list[Skeleton], np.ndarr
         raise ValueError("Empty ExMR sequence")
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError("Expected finite, positive FPS")
-    if not np.isfinite(joints).all():
+    if joints.dtype.kind not in "iuf" or not np.isfinite(joints).all():
         raise ValueError("Non-finite ExMR joint coordinates")
-    if joint_names.shape != (76,) or len(set(joint_names)) != 76:
+    if joint_names.dtype.kind == "S":
+        joint_names = np.char.decode(joint_names, "utf-8")
+    if joint_names.dtype.kind != "U" or joint_names.shape != (76,) or len(set(joint_names)) != 76:
         raise ValueError("Expected 76 unique ExMR joint names")
     if foot_contact.shape != (n, 2) or foot_contact.dtype != np.bool_:
         raise ValueError(f"Expected boolean foot_contact array of shape ({n}, 2)")
@@ -69,6 +74,9 @@ def load_exmr_sequence(path: Path) -> tuple[np.ndarray, list[Skeleton], np.ndarr
 
     # ExMR (left, up, forward) -> Melman (forward, left, up).
     joints = joints[..., [2, 0, 1]]
-    skeletons = [map_exmr_to_skeleton(pose, indices) for pose in joints]
+    try:
+        skeletons = [map_exmr_to_skeleton(pose, indices) for pose in joints]
+    except KeyError as error:
+        raise ValueError(f"Missing ExMR joint: {error.args[0]}") from error
 
     return timestamps_ms, skeletons, foot_contact

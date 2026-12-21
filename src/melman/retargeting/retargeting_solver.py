@@ -2,9 +2,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from melman.pose.skeleton.melman_mapping import get_foot_contact_points, map_robotq_to_skeleton
+from melman.pose.skeleton.melman_mapping import (
+    get_foot_contact_points,
+    map_robotq_to_skeleton,
+)
 from melman.pose.skeleton.skeleton import Skeleton
 from melman.retargeting.retargeting_cost import RetargetingCost
+from melman.stability.static_stability import (
+    DEFAULT_TOLERANCE,
+    compute_support_mask,
+    compute_support_polygon,
+)
 
 
 @dataclass(frozen=True)
@@ -33,8 +41,21 @@ class RetargetingSolver:
         self.params = params
 
 
-    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton: Skeleton, rotation: np.ndarray, ground_weights: np.ndarray, contact_weights: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None, foot_anchors: np.ndarray | None = None, sliding_weights: np.ndarray | None = None, root_xy_target: np.ndarray | None = None) -> tuple[np.ndarray, float, np.ndarray]:
-        """Return joint angles, world pelvis height and world pelvis XY."""
+    def _compute_support_mask(self, robot_skeleton: Skeleton, rotation: np.ndarray, root_height: float) -> np.ndarray | None:
+        corners = (get_foot_contact_points(self.cost.kin) - robot_skeleton.PELVIS) @ rotation.T
+        corners[:, :, 2] += root_height
+        if corners[:, :, 2].min() < -DEFAULT_TOLERANCE:
+            return None
+        mask = compute_support_mask(corners)
+        if compute_support_polygon(corners[mask, :2]) is None:
+            return None
+        return mask
+
+
+    def solve(self, q_initial: np.ndarray, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton: Skeleton, rotation: np.ndarray, ground_weights: np.ndarray, contact_weights: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None, foot_anchors: np.ndarray | None = None, sliding_weights: np.ndarray | None = None, root_xy_target: np.ndarray | None = None, stability_weight: float = 0.0) -> tuple[np.ndarray, float, np.ndarray, np.ndarray | None]:
+        """Return joint angles, pelvis height, pelvis XY and the frozen support mask."""
+        if not 0 <= stability_weight <= 1:
+            raise ValueError("stability_weight must be in [0, 1]")
         if foot_anchors is not None or sliding_weights is not None or root_xy_target is not None:
             if foot_anchors is None or foot_anchors.shape != (2, 2) or not np.isfinite(foot_anchors).all():
                 raise ValueError("Expected finite foot_anchors of shape (2, 2)")
@@ -54,15 +75,24 @@ class RetargetingSolver:
 
         q = np.clip(q_initial, q_min, q_max)
 
-        for _ in range(self.params.iterations):
+        support_mask = None
+        activation = self.params.iterations // 2 if self.cost.stability_scale > 0 and stability_weight > 0 else None
+        for iteration in range(self.params.iterations):
             robot_skeleton = map_robotq_to_skeleton(q, kin)
             height = self.cost.optimal_root_height(robot_skeleton, world_skeleton, rotation, ground_weights, contact_weights)
-            grad, _ = self.cost.gradient(robot_skeleton, human_skeleton, weights, world_skeleton=world_skeleton, rotation=rotation, root_height=height, ground_weights=ground_weights, contact_weights=contact_weights, q=q, q_prev=q_prev, dt=dt, q_prev_prev=q_prev_prev, dt_prev=dt_prev, foot_anchors=foot_anchors, sliding_weights=sliding_weights, root_xy_target=root_xy_target)
+            if iteration == activation:
+                # Freeze membership once per frame. Positions and active edge still move.
+                support_mask = self._compute_support_mask(robot_skeleton, rotation, height)
+                activation = None
+            grad, _ = self.cost.gradient(robot_skeleton, human_skeleton, weights, world_skeleton=world_skeleton, rotation=rotation, root_height=height, ground_weights=ground_weights, contact_weights=contact_weights, q=q, q_prev=q_prev, dt=dt, q_prev_prev=q_prev_prev, dt_prev=dt_prev, foot_anchors=foot_anchors, sliding_weights=sliding_weights, root_xy_target=root_xy_target, support_mask=support_mask, stability_weight=stability_weight)
             q_next = np.clip(q - self.params.rate * grad, q_min, q_max)
 
             if np.linalg.norm(q_next - q) < 1e-6:
                 q = q_next
-                break
+                if activation is None:
+                    break
+                activation = iteration + 1
+                continue
 
             q = q_next
 
@@ -72,4 +102,4 @@ class RetargetingSolver:
         if self.cost.sliding_scale > 0 and foot_anchors is not None:
             foot_xy = self.cost._foot_xy(get_foot_contact_points(kin), robot_skeleton.PELVIS, rotation)
             root_xy = self.cost.optimal_root_xy(foot_xy, foot_anchors, sliding_weights, root_xy_target)
-        return q, height, root_xy
+        return q, height, root_xy, support_mask

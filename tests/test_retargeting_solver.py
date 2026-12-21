@@ -27,7 +27,7 @@ def test_solver_returns_height_for_final_pose(kinematics, cost, contacts):
     initial = map_robotq_to_skeleton(q, kinematics)
     h0 = cost.optimal_root_height(initial, world, np.eye(3), ground, options["contact_weights"])
     before = cost.compute(initial, target, weights, root_height=h0, **options)
-    result, h, _ = solver.solve(q, target, weights, **options)
+    result, h, _, _ = solver.solve(q, target, weights, **options)
     np.testing.assert_array_equal(kinematics.data.qpos, result)
     final = map_robotq_to_skeleton(result, kinematics)
     assert cost.compute(final, target, weights, root_height=h, **options) < before
@@ -49,7 +49,7 @@ def test_solve_recovers_reachable_pose_and_updates_kinematics(kinematics, cost):
     )
 
     weights, ground = compute_proximity_weights(target, 0.0)
-    result, _, _ = solver.solve(q_initial, target, weights, world_skeleton=target, rotation=np.eye(3), ground_weights=ground)
+    result, _, _, _ = solver.solve(q_initial, target, weights, world_skeleton=target, rotation=np.eye(3), ground_weights=ground)
 
     np.testing.assert_array_equal(q_initial, initial_snapshot)
     np.testing.assert_array_equal(kinematics.data.qpos, result)
@@ -178,7 +178,7 @@ def test_solve_enforces_joint_limits_from_out_of_bounds_start(kinematics, cost, 
     )
 
     weights, ground = compute_proximity_weights(target, c)
-    result, _, _ = solver.solve(q_initial, target, weights, world_skeleton=target, rotation=np.eye(3), ground_weights=ground)
+    result, _, _, _ = solver.solve(q_initial, target, weights, world_skeleton=target, rotation=np.eye(3), ground_weights=ground)
 
     assert np.isfinite(result).all()
     for joint_id in range(kinematics.model.njnt):

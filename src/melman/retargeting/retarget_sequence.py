@@ -6,7 +6,11 @@ import numpy as np
 
 from melman.pose.processing.torso_frame import torso_rotation, transform_to_torso_frame
 from melman.pose.skeleton.exmr_mapping import load_exmr_sequence
-from melman.pose.skeleton.melman_mapping import get_foot_contact_points, map_robotq_to_skeleton, melman_tpose
+from melman.pose.skeleton.melman_mapping import (
+    get_foot_contact_points,
+    map_robotq_to_skeleton,
+    melman_tpose,
+)
 from melman.pose.skeleton.reference_pose import estimate_human_tpose
 from melman.pose.skeleton.skeleton import (
     COMPLETE_CONNECTIONS,
@@ -28,6 +32,8 @@ from melman.retargeting.retargeting_cost import (
     DEFAULT_PENETRATION_SCALE,
     DEFAULT_ROOT_XY_SCALE,
     DEFAULT_SLIDING_SCALE,
+    DEFAULT_STABILITY_MARGIN,
+    DEFAULT_STABILITY_SCALE,
     DEFAULT_VELOCITY_SCALE,
     RetargetingCost,
 )
@@ -35,16 +41,20 @@ from melman.retargeting.retargeting_solver import (
     RetargetingSolver,
     RetargetingSolverParams,
 )
+from melman.retargeting.stability_weights import (
+    DEFAULT_STABILITY_ACCELERATION,
+    compute_stability_weights,
+)
 from melman.robot.melman_kinematics import MelmanKinematics
-
 
 LOCK_THRESHOLD = 0.8
 UNLOCK_THRESHOLD = 0.2
+COST_SCALES = ("ground_scale", "contact_scale", "velocity_scale", "acceleration_scale", "joint_scale", "penetration_scale", "sliding_scale", "root_xy_scale", "stability_scale")
 
 
 class RetargetSequence:
 
-    def __init__(self, solver: RetargetingSolver, max_base_speed: float = 2 * np.pi, proximity_c: float = 0.0, contact_sigma: float = DEFAULT_CONTACT_SIGMA):
+    def __init__(self, solver: RetargetingSolver, max_base_speed: float = 2 * np.pi, proximity_c: float = 0.0, contact_sigma: float = DEFAULT_CONTACT_SIGMA, stability_acceleration: float = DEFAULT_STABILITY_ACCELERATION):
         """Limit changes of the estimated torso orientation in radians per second."""
         if not np.isfinite(max_base_speed) or max_base_speed <= 0:
             raise ValueError("max_base_speed must be finite and positive")
@@ -52,6 +62,9 @@ class RetargetSequence:
             raise ValueError("proximity_c must be finite and non-negative")
         if not np.isfinite(contact_sigma) or contact_sigma < 0:
             raise ValueError("contact_sigma must be finite and non-negative")
+        if not np.isfinite(stability_acceleration) or stability_acceleration <= 0:
+            raise ValueError("stability_acceleration must be finite and positive")
+        self.stability_acceleration = stability_acceleration
         self.contact_sigma = contact_sigma
         self.proximity_c = proximity_c
         self.solver = solver
@@ -82,7 +95,8 @@ class RetargetSequence:
 
         if len(skeletons) != n or n == 0:
             raise ValueError("Expected one skeleton per timestamp")
-        track_xy = self.solver.cost.sliding_scale > 0 and foot_contact is not None
+        has_contacts = foot_contact is not None
+        track_xy = self.solver.cost.sliding_scale > 0 and has_contacts
         if foot_contact is None:
             foot_contact = np.zeros((n, 2), dtype=bool)
         if foot_contact.shape != (n, 2) or foot_contact.dtype != np.bool_:
@@ -90,6 +104,10 @@ class RetargetSequence:
         contact_weights = compute_contact_weights(foot_contact, self.contact_sigma)
         if not np.isfinite(timestamps_ms).all() or np.any(np.diff(timestamps_ms) <= 0):
             raise ValueError("Expected finite, increasing timestamps")
+
+        pelvis = np.array([s.PELVIS for s in skeletons], dtype=float)
+        stability_weights = compute_stability_weights(pelvis, timestamps_ms, foot_contact, contact_weights, self.stability_acceleration)
+        stability_support_masks = np.zeros((n, 2, 4), dtype=bool)
 
         q_ref = np.empty((n, model.nq))
         base_position = np.zeros((n, 3))
@@ -99,6 +117,9 @@ class RetargetSequence:
         cost = np.full(n, np.nan)
 
         anchors = np.zeros((2, 2))
+        foot_anchors = np.zeros((n, 2, 2))
+        sliding_weights = np.zeros((n, 2))
+        root_xy_targets = np.zeros((n, 2))
         locked = np.zeros(2, dtype=bool)
         root_xy = np.zeros(2)
         previous_pelvis_xy = None
@@ -141,21 +162,27 @@ class RetargetSequence:
                 target_xy = root_xy.copy()
                 if previous_pelvis_xy is not None:
                     target_xy += scale * (human_skeleton.PELVIS[:2] - previous_pelvis_xy)
-                sliding = dict(foot_anchors=anchors.copy(), sliding_weights=contact * locked, root_xy_target=target_xy)
+                # Save the inputs to this solve, before acquiring any new locks.
+                foot_anchors[i] = anchors
+                sliding_weights[i] = contact * locked
+                root_xy_targets[i] = target_xy
+                sliding = dict(foot_anchors=foot_anchors[i], sliding_weights=sliding_weights[i], root_xy_target=root_xy_targets[i])
 
             q_prev = q if last_valid_ms is not None else None
             elapsed = (timestamps_ms[i] - last_valid_ms) / 1000.0 if last_valid_ms is not None else None
-            frame = dict(world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, contact_weights=contact, q_prev=q_prev, dt=elapsed, q_prev_prev=q_prev_prev, dt_prev=dt_prev, **sliding)
-            candidate, root_height, candidate_xy = self.solver.solve(q, target, weights, **frame)
+            frame = dict(world_skeleton=human_skeleton, rotation=rotation, ground_weights=ground_weights, contact_weights=contact, q_prev=q_prev, dt=elapsed, q_prev_prev=q_prev_prev, dt_prev=dt_prev, stability_weight=stability_weights[i], **sliding)
+            candidate, root_height, candidate_xy, support_mask = self.solver.solve(q, target, weights, **frame)
 
             if not np.isfinite(candidate).all() or not np.isfinite(root_height) or not np.isfinite(candidate_xy).all():
                 continue
 
             robot_skeleton = map_robotq_to_skeleton(candidate, kin)
 
-            error = self.solver.cost.compute(robot_skeleton, target, weights, root_height=root_height, q=candidate, **frame)
+            error = self.solver.cost.compute(robot_skeleton, target, weights, root_height=root_height, q=candidate, support_mask=support_mask, **frame)
 
             if np.isfinite(error):
+                if support_mask is not None:
+                    stability_support_masks[i] = support_mask
                 root_xy = candidate_xy
                 if track_xy:
                     new_contact = ~locked & (contact >= LOCK_THRESHOLD)
@@ -177,7 +204,7 @@ class RetargetSequence:
 
         joint_names = [model.joint(int(j)).name for j in np.argsort(model.jnt_qposadr)]
 
-        return {
+        trajectory = {
             "timestamps_ms": timestamps_ms,
             "joint_names": np.array(joint_names),
             "q_ref": q_ref,
@@ -185,11 +212,29 @@ class RetargetSequence:
             "base_quat": base_quat,
             "valid": valid,
             "cost": cost,
+            "stability_weights": stability_weights,
+            "stability_support_masks": stability_support_masks,
+            "connections": np.asarray(connections),
+            "proximity_c": np.asarray(self.proximity_c),
+            "contact_sigma": np.asarray(self.contact_sigma),
+            "q_rest": self.solver.cost.q_rest.copy(),
+            **{name: np.asarray(getattr(self.solver.cost, name)) for name in COST_SCALES},
+            "stability_margin_target": np.asarray(self.solver.cost.stability_margin),
+            "stability_acceleration": np.asarray(self.stability_acceleration),
         }
+        if track_xy:
+            trajectory["foot_anchors"] = foot_anchors
+            trajectory["sliding_weights"] = sliding_weights
+            trajectory["root_xy_targets"] = root_xy_targets
+        if has_contacts:
+            trajectory["foot_contact"] = foot_contact.copy()
+            trajectory["contact_weights"] = contact_weights
+        return trajectory
     
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a reference joint trajectory from global ExMR poses.")
     parser.add_argument("input_path", type=Path, help="ExMR results.npz file")
+    parser.add_argument("--iterations", type=int, default=300, help="Gradient steps per frame")
     parser.add_argument("--proximity-c", type=float, default=0.0, help="Proximity weighting coefficient in inverse metres (0 for uniform weights)")
     parser.add_argument("--contact-scale", type=float, default=DEFAULT_CONTACT_SCALE, help="Full-sole contact penalty (0 disables it)")
     parser.add_argument("--velocity-scale", type=float, default=DEFAULT_VELOCITY_SCALE, help="Joint velocity penalty (0 disables it)")
@@ -198,6 +243,9 @@ def main() -> None:
     parser.add_argument("--penetration-scale", type=float, default=DEFAULT_PENETRATION_SCALE, help="Ground penetration penalty (0 disables it)")
     parser.add_argument("--sliding-scale", type=float, default=DEFAULT_SLIDING_SCALE, help="Support foot XY penalty (0 fixes pelvis XY at the origin)")
     parser.add_argument("--root-xy-scale", type=float, default=DEFAULT_ROOT_XY_SCALE, help="Weight for tracking ExMR pelvis displacement")
+    parser.add_argument("--stability-scale", type=float, default=DEFAULT_STABILITY_SCALE, help="Static balance penalty (0 disables it)")
+    parser.add_argument("--stability-margin", type=float, default=DEFAULT_STABILITY_MARGIN, help="Requested support margin in metres")
+    parser.add_argument("--stability-acceleration", type=float, default=DEFAULT_STABILITY_ACCELERATION, help="Pelvis acceleration in m/s^2 that halves the motion weight")
     parser.add_argument("--contact-sigma", type=float, default=DEFAULT_CONTACT_SIGMA, help="Gaussian contact smoothing in frames (0 disables smoothing)")
     parser.add_argument("--output-dir", type=Path, default=Path("data/trajectories/exmr"), help="Directory for generated trajectories")
     parser.add_argument("--show-tpose", action="store_true", help="Compare reference poses and exit.")
@@ -229,7 +277,7 @@ def main() -> None:
         compare_tposes(human_tpose, robot_tpose)
         return
 
-    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale, velocity_scale=args.velocity_scale, acceleration_scale=args.acceleration_scale, joint_scale=args.joint_scale, penetration_scale=args.penetration_scale, sliding_scale=args.sliding_scale, root_xy_scale=args.root_xy_scale)
+    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale, velocity_scale=args.velocity_scale, acceleration_scale=args.acceleration_scale, joint_scale=args.joint_scale, penetration_scale=args.penetration_scale, sliding_scale=args.sliding_scale, root_xy_scale=args.root_xy_scale, stability_scale=args.stability_scale, stability_margin=args.stability_margin)
     print(f"Body edges: {len(connections)}, ground edges: {len(graph_point_names(connections))}")
     print(f"Proximity coefficient: {args.proximity_c}")
     print(f"Contact scale: {args.contact_scale}")
@@ -240,12 +288,13 @@ def main() -> None:
 
     print(f"Sliding scale: {args.sliding_scale}")
     print(f"Root XY scale: {args.root_xy_scale}")
+    print(f"Stability scale: {args.stability_scale}, margin: {args.stability_margin} m, acceleration: {args.stability_acceleration} m/s^2")
     print(f"Contact sigma: {args.contact_sigma} frames")
-    params = RetargetingSolverParams(iterations=300, rate=0.01)
+    params = RetargetingSolverParams(iterations=args.iterations, rate=0.01)
 
     solver = RetargetingSolver(params, cost)
 
-    sequence = RetargetSequence(solver, proximity_c=args.proximity_c, contact_sigma=args.contact_sigma)
+    sequence = RetargetSequence(solver, proximity_c=args.proximity_c, contact_sigma=args.contact_sigma, stability_acceleration=args.stability_acceleration)
     trajectory = sequence.solve(timestamps, skeletons, foot_contact)
 
     if output_path.resolve() == path.resolve():

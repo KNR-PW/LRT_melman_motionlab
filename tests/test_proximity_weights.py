@@ -1,23 +1,22 @@
-from dataclasses import replace
+from dataclasses import fields, replace
 
 import numpy as np
 import pytest
 
-from melman.pose.skeleton.mediapipe_mapping import map_mediapipe_to_skeleton
-from melman.pose.skeleton.skeleton import COMPLETE_CONNECTIONS, RETARGETING_CONNECTIONS
+from melman.pose.skeleton.skeleton import COMPLETE_CONNECTIONS, RETARGETING_CONNECTIONS, Skeleton
 from melman.retargeting.proximity_weights import compute_proximity_weights
 
 
 @pytest.mark.parametrize("c", [0.0, 2.0])
 def test_missing_wrist_reports_affected_edge(c):
-    pose = map_mediapipe_to_skeleton(np.zeros((33, 3)))
+    pose = Skeleton(**{f.name: np.zeros(3) for f in fields(Skeleton)})
     pose = replace(pose, L_WRIST=np.full(3, np.nan))
     with pytest.raises(ValueError, match="L_ELBOW - L_WRIST"):
         compute_proximity_weights(pose, c)
 
 
 def test_missing_point_outside_graph_does_not_affect_weights():
-    pose = map_mediapipe_to_skeleton(np.zeros((33, 3)))
+    pose = Skeleton(**{f.name: np.zeros(3) for f in fields(Skeleton)})
     pose = replace(pose, L_WRIST=np.full(3, np.nan), R_WRIST=np.array([0.5, 0, 0]))
     edges = (("CHEST", "PELVIS"), ("CHEST", "R_WRIST"))
     weights, ground = compute_proximity_weights(pose, 2.0, edges)
@@ -26,7 +25,7 @@ def test_missing_point_outside_graph_does_not_affect_weights():
 
 
 def test_missing_entire_skeleton_is_rejected():
-    pose = map_mediapipe_to_skeleton(np.full((33, 3), np.nan))
+    pose = Skeleton(**{f.name: np.full(3, np.nan) for f in fields(Skeleton)})
     with pytest.raises(ValueError, match="CHEST - PELVIS"):
         compute_proximity_weights(pose, 2.0)
 
@@ -34,10 +33,10 @@ def test_missing_entire_skeleton_is_rejected():
 @pytest.mark.parametrize("c", [0.0, 2.0, 5.0])
 @pytest.mark.parametrize("edges", [RETARGETING_CONNECTIONS, COMPLETE_CONNECTIONS], ids=["extended", "complete"])
 def test_weights_have_fixed_sum_and_are_invariant_to_horizontal_rigid_motion(c, edges):
-    points = np.random.default_rng(42).normal(size=(33, 3))
+    rng = np.random.default_rng(42)
     rotation = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
-    pose = map_mediapipe_to_skeleton(points)
-    moved = map_mediapipe_to_skeleton(points @ rotation.T + [1, 2, 0])
+    pose = Skeleton(**{f.name: rng.normal(size=3) for f in fields(Skeleton)})
+    moved = Skeleton(**{f.name: getattr(pose, f.name) @ rotation.T + [1, 2, 0] for f in fields(pose)})
     weights, ground = compute_proximity_weights(pose, c, edges)
     assert set(weights) == set(edges)
     assert sum(weights.values()) + ground.sum() == pytest.approx(34.0)
@@ -50,14 +49,14 @@ def test_weights_have_fixed_sum_and_are_invariant_to_horizontal_rigid_motion(c, 
 
 @pytest.mark.parametrize("c", [-1.0, np.nan, np.inf])
 def test_invalid_proximity_coefficient(c):
-    pose = map_mediapipe_to_skeleton(np.zeros((33, 3)))
+    pose = Skeleton(**{f.name: np.zeros(3) for f in fields(Skeleton)})
     with pytest.raises(ValueError, match="finite and non-negative"):
         compute_proximity_weights(pose, c)
 
 
 @pytest.mark.parametrize("c", [0.0, 1.5])
 def test_ground_weights_share_softmax_with_body(c):
-    pose = map_mediapipe_to_skeleton(np.zeros((33, 3)))
+    pose = Skeleton(**{f.name: np.zeros(3) for f in fields(Skeleton)})
     pose = replace(pose, CHEST=np.array([0, 0, 1.0]), PELVIS=np.array([0, 0, -0.2]))
     edges = (("PELVIS", "CHEST"),)
     body, ground = compute_proximity_weights(pose, c, edges)
