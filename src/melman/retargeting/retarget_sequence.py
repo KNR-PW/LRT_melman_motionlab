@@ -21,6 +21,7 @@ from melman.retargeting.contact_weights import (
     DEFAULT_CONTACT_SIGMA,
     compute_contact_weights,
 )
+from melman.retargeting.collision_cost import LOCAL_COLLISION_SCALE, DEFAULT_COLLISION_MARGIN
 from melman.retargeting.proximity_weights import (
     compute_proximity_weights,
     graph_point_names,
@@ -49,7 +50,7 @@ from melman.robot.melman_kinematics import MelmanKinematics
 
 LOCK_THRESHOLD = 0.8
 UNLOCK_THRESHOLD = 0.2
-COST_SCALES = ("ground_scale", "contact_scale", "velocity_scale", "acceleration_scale", "joint_scale", "penetration_scale", "sliding_scale", "root_xy_scale", "stability_scale")
+COST_SCALES = ("ground_scale", "contact_scale", "velocity_scale", "acceleration_scale", "joint_scale", "penetration_scale", "sliding_scale", "root_xy_scale", "stability_scale", "collision_scale", "collision_margin")
 
 
 class RetargetSequence:
@@ -241,6 +242,8 @@ def main() -> None:
     parser.add_argument("--acceleration-scale", type=float, default=DEFAULT_ACCELERATION_SCALE, help="Joint acceleration penalty (0 disables it)")
     parser.add_argument("--joint-scale", type=float, default=DEFAULT_JOINT_SCALE, help="Penalty for deviations from the rest pose (0 disables it)")
     parser.add_argument("--penetration-scale", type=float, default=DEFAULT_PENETRATION_SCALE, help="Ground penetration penalty (0 disables it)")
+    parser.add_argument("--collision-scale", type=float, default=LOCAL_COLLISION_SCALE, help="Local self-collision penalty in 1/m²")
+    parser.add_argument("--collision-margin", type=float, default=DEFAULT_COLLISION_MARGIN, help="Desired self-clearance in metres")
     parser.add_argument("--sliding-scale", type=float, default=DEFAULT_SLIDING_SCALE, help="Support foot XY penalty (0 fixes pelvis XY at the origin)")
     parser.add_argument("--root-xy-scale", type=float, default=DEFAULT_ROOT_XY_SCALE, help="Weight for tracking ExMR pelvis displacement")
     parser.add_argument("--stability-scale", type=float, default=DEFAULT_STABILITY_SCALE, help="Static balance penalty (0 disables it)")
@@ -277,7 +280,7 @@ def main() -> None:
         compare_tposes(human_tpose, robot_tpose)
         return
 
-    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale, velocity_scale=args.velocity_scale, acceleration_scale=args.acceleration_scale, joint_scale=args.joint_scale, penetration_scale=args.penetration_scale, sliding_scale=args.sliding_scale, root_xy_scale=args.root_xy_scale, stability_scale=args.stability_scale, stability_margin=args.stability_margin)
+    cost = RetargetingCost(kinematics, robot_tpose, human_tpose, connections, contact_scale=args.contact_scale, velocity_scale=args.velocity_scale, acceleration_scale=args.acceleration_scale, joint_scale=args.joint_scale, penetration_scale=args.penetration_scale, sliding_scale=args.sliding_scale, root_xy_scale=args.root_xy_scale, stability_scale=args.stability_scale, stability_margin=args.stability_margin, collision_scale=args.collision_scale, collision_margin=args.collision_margin)
     print(f"Body edges: {len(connections)}, ground edges: {len(graph_point_names(connections))}")
     print(f"Proximity coefficient: {args.proximity_c}")
     print(f"Contact scale: {args.contact_scale}")

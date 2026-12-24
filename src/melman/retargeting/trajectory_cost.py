@@ -152,4 +152,9 @@ class TrajectoryCost:
         values = self._evaluate(Q, base_position=base)
         if not np.isfinite(base[self.valid]).all() or not np.isfinite(values[self.valid]).all():
             raise ValueError("Non-finite optimized base position or cost")
-        return {**trajectory, "q_ref": Q[:, :self.cost.kin.model.nq].copy(), "base_position": base, "cost": values}
+        # A previous collision report describes the old angles only.
+        updated = dict(trajectory)
+        for key in ("collision_frames", "collision_samples", "collision_samples_checked", "collision_step_ms",
+                    "max_self_penetration_mm", "worst_collision_time_ms", "worst_collision_pair"):
+            updated.pop(key, None)
+        return {**updated, "q_ref": Q[:, :self.cost.kin.model.nq].copy(), "base_position": base, "cost": values}

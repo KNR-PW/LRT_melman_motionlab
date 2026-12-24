@@ -11,6 +11,8 @@ wheels/
 
 assets/melman/
 data/trajectories/
+data/tracking/
+data/calibration/
 data/stability/
 data/poses/
 .vscode/

@@ -6,6 +6,7 @@ from time import perf_counter
 import numpy as np
 
 from melman.pose.skeleton.melman_mapping import get_foot_contact_points
+from melman.retargeting.collision_cost import check_collisions
 from melman.retargeting.trajectory_cost import TrajectoryCost
 from melman.retargeting.trajectory_optimizer import TrajectoryOptimizer
 from melman.robot.floating_base import load_floating_model
@@ -130,6 +131,8 @@ def refine_contacts(data: dict, objective: TrajectoryCost, params: RefinementPar
     def diagnostics():
         nonlocal reference
         report = _diagnostics(current, objective, corners, com)
+        if objective.cost.collision is not None:
+            report.update(check_collisions(objective.cost.kin.mj_model_path, current))
         if params_dynamic:
             r = analyze_trajectory(model, current, dynamic=True, window_length=params_dynamic.window_length)
             if reference is None:
@@ -152,7 +155,7 @@ def refine_contacts(data: dict, objective: TrajectoryCost, params: RefinementPar
 
     def rank(row):
         # Compare actual support, not objective values from different frozen masks.
-        return row["excessive"], row["lost_foot_frames"], row["lost_corner_frames"], row.get("dynamic_score", 0), row["validation_deficit_mm"]
+        return row.get("collision_samples", 0), row["excessive"], row["lost_foot_frames"], row["lost_corner_frames"], row.get("dynamic_score", 0), row["validation_deficit_mm"]
 
     masks = refine_support_masks(corners[..., 2], previous, data["foot_contact"], data["contact_weights"], params)
     seen = set()

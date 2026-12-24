@@ -15,6 +15,7 @@ from melman.pose.skeleton.reference_pose import estimate_human_tpose
 from melman.pose.skeleton.skeleton import COMPLETE_CONNECTIONS, Skeleton
 from melman.retargeting.contact_weights import DEFAULT_CONTACT_SIGMA, compute_contact_weights
 from melman.retargeting.dynamic_stability_cost import DynamicParams
+from melman.retargeting.collision_cost import DEFAULT_COLLISION_SCALE, check_collisions
 from melman.retargeting.contact_refinement import RefinementParams, refine_contacts
 from melman.retargeting.proximity_weights import compute_proximity_weights
 from melman.retargeting.retarget_sequence import COST_SCALES, LOCK_THRESHOLD, UNLOCK_THRESHOLD, RetargetSequence
@@ -155,6 +156,19 @@ def prepare_trajectory(trajectory: dict, skeletons: list[Skeleton], foot_contact
     return data, TrajectoryCost(cost, data["timestamps_ms"], frames, data, dynamic_params)
 
 
+def save_reference(output: Path, trajectory: dict, cost: RetargetingCost) -> None:
+    """Do not publish an intersecting reference just because the solver stopped."""
+    if cost.collision is not None:
+        report = check_collisions(cost.kin.mj_model_path, trajectory)
+        print(f"Self-collisions: {report['collision_samples']} / {report['collision_samples_checked']} samples")
+        if report["collision_samples"]:
+            raise RuntimeError(f"Reference rejected: {report['worst_collision_pair']} at {report['worst_collision_time_ms']:.2f} ms, penetration {report['max_self_penetration_mm']:.3f} mm")
+    else:
+        report = {}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(output, **{**trajectory, **report})
+
+
 def save_refinement(output: Path, data: dict, objective: TrajectoryCost, params: RefinementParams, proximity: float) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     folder = output.parent / (output.stem + "_rounds")
@@ -179,7 +193,7 @@ def save_refinement(output: Path, data: dict, objective: TrajectoryCost, params:
         writer = csv.DictWriter(file, fieldnames=history[-1].keys())
         writer.writeheader()
         writer.writerows(history)
-    np.savez_compressed(output, **best)
+    save_reference(output, best, cost)
     print(f"Selected round {int(best['refinement_round'])}, saved to {output}")
 
 
@@ -205,6 +219,8 @@ def main() -> None:
     parser.add_argument("--proximity-c", type=float, help="Override the saved proximity coefficient")
     for key in COST_SCALES:
         parser.add_argument("--" + key.replace("_", "-"), type=float, help=f"Override the saved {key}")
+    # L-BFGS-B can handle a much stiffer penalty than local fixed-step descent.
+    parser.set_defaults(collision_scale=DEFAULT_COLLISION_SCALE)
     args = parser.parse_args()
     refining = args.refine_contacts or args.refine_only
     folder = args.output_dir or Path("data/trajectories/refined" if refining else "data/trajectories/optimized")
@@ -232,7 +248,7 @@ def main() -> None:
     for key in COST_SCALES:
         if getattr(args, key) is not None:
             scales[key] = getattr(args, key)
-    if "connections" not in trajectory or any(key not in trajectory for key in COST_SCALES):
+    if "connections" not in trajectory or any(key not in scales for key in COST_SCALES if key != "collision_margin"):
         print("Legacy NPZ: reconstructing missing targets and using defaults for missing settings.")
     margin = float(trajectory.get("stability_margin_target", DEFAULT_STABILITY_MARGIN))
     cost = RetargetingCost(kin, melman_tpose(kin), human_tpose, connections, q_rest=trajectory.get("q_rest"), stability_margin=margin, **scales)
@@ -271,8 +287,7 @@ def main() -> None:
     if args.refine_contacts:
         save_refinement(output, optimized, objective, params, proximity)
         return
-    output.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(output, **optimized)
+    save_reference(output, optimized, cost)
     print(f"Total cost {result.initial_cost:.6f} -> {final_cost:.6f}")
     print(f"Saved to {output}")
 

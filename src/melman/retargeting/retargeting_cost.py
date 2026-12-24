@@ -8,6 +8,7 @@ from melman.pose.skeleton.reference_pose import (
 )
 from melman.pose.skeleton.skeleton import RETARGETING_CONNECTIONS, Skeleton
 from melman.retargeting.proximity_weights import graph_point_names
+from melman.retargeting.collision_cost import CollisionCost, DEFAULT_COLLISION_MARGIN
 from melman.robot.melman_kinematics import MelmanKinematics
 from melman.stability.static_stability import (
     compute_center_of_mass,
@@ -36,7 +37,8 @@ class RetargetingCost:
                  q_rest: np.ndarray | None = None, penetration_scale: float = DEFAULT_PENETRATION_SCALE,
                  sliding_scale: float = DEFAULT_SLIDING_SCALE, root_xy_scale: float = DEFAULT_ROOT_XY_SCALE,
                  stability_scale: float = DEFAULT_STABILITY_SCALE, stability_margin: float = DEFAULT_STABILITY_MARGIN,
-                 preservation_scale: float = DEFAULT_PRESERVATION_SCALE, preservation_tolerance: float = DEFAULT_PRESERVATION_TOLERANCE):
+                 preservation_scale: float = DEFAULT_PRESERVATION_SCALE, preservation_tolerance: float = DEFAULT_PRESERVATION_TOLERANCE,
+                 collision_scale: float = 0.0, collision_margin: float = DEFAULT_COLLISION_MARGIN):
         
         if not np.isfinite(ground_scale) or ground_scale < 0:
             raise ValueError("ground_scale must be finite and non-negative")
@@ -56,6 +58,13 @@ class RetargetingCost:
         if not np.isfinite(penetration_scale) or penetration_scale < 0:
             raise ValueError("penetration_scale must be finite and non-negative")
         self.penetration_scale = penetration_scale
+        if not np.isfinite(collision_scale) or collision_scale < 0:
+            raise ValueError("collision_scale must be finite and non-negative")
+        if not np.isfinite(collision_margin) or collision_margin < 0:
+            raise ValueError("collision_margin must be finite and non-negative")
+        self.collision_scale = collision_scale
+        self.collision_margin = collision_margin
+        self.collision = CollisionCost(kinematics.mj_model_path, collision_margin) if collision_scale else None
         if not np.isfinite(sliding_scale) or sliding_scale < 0:
             raise ValueError("sliding_scale must be finite and non-negative")
         if not np.isfinite(root_xy_scale) or root_xy_scale <= 0:
@@ -116,6 +125,8 @@ class RetargetingCost:
     def compute(self, robot_skeleton: Skeleton, human_skeleton: Skeleton, weights: dict[tuple[str, str], float], *, world_skeleton=None, rotation=None, root_height=None, ground_weights=None, contact_weights: np.ndarray | None = None, q: np.ndarray | None = None, q_prev: np.ndarray | None = None, dt: float | None = None, q_prev_prev: np.ndarray | None = None, dt_prev: float | None = None, foot_anchors: np.ndarray | None = None, sliding_weights: np.ndarray | None = None, root_xy_target: np.ndarray | None = None, support_mask: np.ndarray | None = None, stability_weight: float = 0.0, support_weights: np.ndarray | None = None, pelvis_xy: np.ndarray | None = None) -> float:
         """Evaluate FK with either explicit or locally optimal pelvis XY."""
         value = self.direction_cost(robot_skeleton, human_skeleton, weights)
+        if self.collision is not None:
+            value += self.collision_scale * self.collision.evaluate(self.kin.data.qpos if q is None else q)[0]
         if q is not None and self.joint_scale > 0:
             value += self.joint_scale * self.joint_cost(q)
         if self._has_velocity(q, q_prev, dt):
@@ -522,6 +533,8 @@ class RetargetingCost:
             jacobian = self.kin.compute_jacobian(body, getattr(robot_skeleton, name))
             grad_q += derivative @ jacobian
 
+        if self.collision is not None:
+            grad_q += self.collision_scale * self.collision.evaluate(self.kin.data.qpos if q is None else q)[1]
         if q is not None and self.joint_scale > 0:
             grad_q += self.joint_scale * self.joint_gradient(q)
         if self._has_velocity(q, q_prev, dt):
